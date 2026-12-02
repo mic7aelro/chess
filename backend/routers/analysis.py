@@ -1,17 +1,29 @@
 import asyncio
 import json
-import threading
+import time
+from functools import lru_cache
 
+import chess
 import requests
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from services.engine import analyse_game, eval_position, best_move, get_opening
+
+from services.engine import (
+    analyse_game,
+    best_move,
+    eval_position,
+    get_opening,
+    live_analysis,
+    parse_pgn,
+)
 
 _tb_session = requests.Session()
-_tb_session.headers["User-Agent"] = "mercury-chess/1.0"
+_tb_session.headers["User-Agent"] = "mercury-chess/2.0"
 
 router = APIRouter(prefix="/api/analysis", tags=["analysis"])
+
+_SSE_HEADERS = {"Cache-Control": "no-cache", "X-Accel-Buffering": "no"}
 
 
 class PgnRequest(BaseModel):
@@ -20,101 +32,131 @@ class PgnRequest(BaseModel):
 
 class FenRequest(BaseModel):
     fen: str
-    depth: int = 20
-    skill_level: int = 20  # Stockfish Skill Level 0–20 (used by best-move endpoint)
+    depth: int = 18
+    skill_level: int = 20  # Stockfish Skill Level 0–20 (best-move endpoint)
+
+
+def _sse(payload: dict) -> str:
+    return f"data: {json.dumps(payload, separators=(',', ':'))}\n\n"
+
+
+def _validate_fen(fen: str) -> str:
+    try:
+        return chess.Board(fen).fen()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid FEN: {exc}")
 
 
 @router.post("/")
-def analyse(body: PgnRequest):
+async def analyse(body: PgnRequest):
     try:
-        result = analyse_game(body.pgn)
+        return await analyse_game(body.pgn)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    return result
 
 
 @router.post("/stream")
 async def stream_analyse(body: PgnRequest):
-    """SSE endpoint that streams progress then the final result."""
-    loop = asyncio.get_event_loop()
-    queue: asyncio.Queue = asyncio.Queue()
+    """SSE: progress events, then the full result. Disconnecting cancels the analysis."""
+    try:
+        parse_pgn(body.pgn)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
 
-    def on_progress(analyzed: int, total: int):
-        loop.call_soon_threadsafe(
-            queue.put_nowait,
-            {"type": "progress", "analyzed": analyzed, "total": total},
-        )
+    queue: asyncio.Queue[dict] = asyncio.Queue()
 
-    def run():
+    def on_progress(analysed: int, total: int) -> None:
+        queue.put_nowait({"type": "progress", "analyzed": analysed, "total": total})
+
+    async def run() -> None:
+        started = time.perf_counter()
         try:
-            result = analyse_game(body.pgn, on_progress)
-            loop.call_soon_threadsafe(
-                queue.put_nowait, {"type": "complete", "result": result}
-            )
+            result = await analyse_game(body.pgn, on_progress)
+            result["duration_ms"] = round((time.perf_counter() - started) * 1000)
+            queue.put_nowait({"type": "complete", "result": result})
+        except asyncio.CancelledError:
+            raise
         except Exception as exc:
-            loop.call_soon_threadsafe(
-                queue.put_nowait, {"type": "error", "detail": str(exc)}
-            )
+            queue.put_nowait({"type": "error", "detail": str(exc)})
 
-    threading.Thread(target=run, daemon=True).start()
+    task = asyncio.create_task(run())
 
     async def generate():
-        while True:
-            try:
-                item = await asyncio.wait_for(queue.get(), timeout=10.0)
-            except asyncio.TimeoutError:
-                # Engine is taking too long on one position — send a keepalive
-                # so the client knows we're still alive, then keep waiting
-                yield "data: {\"type\": \"keepalive\"}\n\n"
-                continue
-            yield f"data: {json.dumps(item)}\n\n"
-            if item["type"] in ("complete", "error"):
-                break
+        try:
+            while True:
+                try:
+                    item = await asyncio.wait_for(queue.get(), timeout=10.0)
+                except asyncio.TimeoutError:
+                    yield _sse({"type": "keepalive"})
+                    continue
+                yield _sse(item)
+                if item["type"] in ("complete", "error"):
+                    break
+        finally:
+            # Client went away (or we finished): never leave engines searching for nobody.
+            task.cancel()
 
-    return StreamingResponse(
-        generate(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
-    )
+    return StreamingResponse(generate(), media_type="text/event-stream", headers=_SSE_HEADERS)
+
+
+@router.get("/live")
+async def live(
+    fen: str,
+    multipv: int = Query(3, ge=1, le=5),
+    depth: int = Query(24, ge=1, le=40),
+):
+    """SSE: engine lines for one position, one event per completed depth.
+
+    A newer /live request replaces this search; closing the connection stops it.
+    """
+    fen = _validate_fen(fen)
+
+    async def generate():
+        agen = live_analysis(fen, multipv=multipv, max_depth=depth)
+        try:
+            async for update in agen:
+                yield _sse(update)
+        finally:
+            await agen.aclose()
+
+    return StreamingResponse(generate(), media_type="text/event-stream", headers=_SSE_HEADERS)
 
 
 @router.post("/eval")
-def eval_fen(body: FenRequest):
-    try:
-        result = eval_position(body.fen, body.depth)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    return result
+async def eval_fen(body: FenRequest):
+    return await eval_position(_validate_fen(body.fen), body.depth)
 
 
 @router.post("/opening")
 def opening(body: FenRequest):
-    try:
-        return get_opening(body.fen)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
+    return get_opening(_validate_fen(body.fen))
 
 
 @router.post("/best-move")
 def get_best_move(body: FenRequest):
     try:
-        result = best_move(body.fen, body.skill_level)
+        return best_move(_validate_fen(body.fen), body.skill_level)
+    except HTTPException:
+        raise
     except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    return result
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@lru_cache(maxsize=2048)
+def _probe_tablebase(fen: str) -> dict | None:
+    resp = _tb_session.get("https://tablebase.lichess.ovh/standard", params={"fen": fen}, timeout=5)
+    if not resp.ok:
+        raise RuntimeError(f"tablebase {resp.status_code}")   # not cached
+    return resp.json()
 
 
 @router.get("/tablebase")
 def tablebase(fen: str):
-    """Proxy Lichess Syzygy tablebase (covers positions with ≤7 pieces)."""
+    """Proxy Lichess Syzygy tablebase (≤7 pieces). Results are cached per FEN."""
+    fen = _validate_fen(fen)
+    if chess.popcount(chess.Board(fen).occupied) > 7:
+        return None
     try:
-        resp = _tb_session.get(
-            "https://tablebase.lichess.ovh/standard",
-            params={"fen": fen},
-            timeout=5,
-        )
-        if resp.ok:
-            return resp.json()
+        return _probe_tablebase(fen)
     except Exception:
-        pass
-    return None
+        return None

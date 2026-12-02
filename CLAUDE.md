@@ -35,7 +35,8 @@ chess/
 │   │   ├── analysis.py          # /api/analysis/ — batch, streaming SSE, eval, best-move, opening
 │   │   └── library.py           # /library/ — folders + games CRUD
 │   └── services/
-│       └── engine.py            # Stockfish, classification, accuracy, Elo
+│       ├── engine.py            # Stockfish pool, live analysis, review pipeline
+│       └── classify.py          # Classification, SEE sacrifice detection, accuracy (tested in backend/tests)
 ├── docs/
 │   ├── TODO.md                  # Roadmap and backlog
 │   ├── FRONTEND_SPEC.md
@@ -72,14 +73,14 @@ chess/
 - **Full game review** — paste PGN → SSE streaming analysis with progress bar
 - **Move classification** — Book, Brilliant, Great, Best, Excellent, Good, Inaccuracy, Mistake, Miss, Blunder
 - **Win-probability model** — `P(win) = 1 / (1 + 10^(−cp/400))` — mirrors Chess.com approach
-- **Brilliant detection** — two paths: material sacrifice (net ≥ 200cp, piece hanging, no recapture) or surprising quiet queen move
+- **Brilliant detection** — SEE-verified piece sacrifice (≥ 200cp net) that is the engine's move, in an undecided position (see docs/move-classifications.md)
 - **Great detection** — only viable resource; WP gap to second-best > 25%; contested position
 - **Miss detection** — had ≥ 85% WP, dropped below 75%, lost ≥ 20% WP
-- **Accuracy score** — `exp(−0.003 × avg_loss)`, book moves excluded, cp_loss capped at 600
+- **Accuracy score** — lichess AccuracyPercent (win%-based, volatility-weighted + harmonic mean), book moves excluded
 - **Elo estimation** — interpolated across fixed breakpoints from accuracy %
 - **Opening detection** — Lichess Masters → Lichess general DB fallback; book moves marked, excluded from accuracy
 - **SSE streaming** — `/api/analysis/stream` streams progress events then final result
-- **Interactive eval** — `/api/analysis/eval` uses persistent engine instance (no per-request startup)
+- **Live analysis** — `GET /api/analysis/live?fen=` streams engine lines per depth (SSE); a newer request or a disconnect stops the search
 - **Best move endpoint** — `/api/analysis/best-move` for play-vs-engine
 - **Tablebase probe** — `/api/analysis/tablebase` proxies Lichess Syzygy (≤7 pieces); shown inline with DTM/DTZ
 - **Explore mode** — drag pieces in analysis to branch; `ExploreFrame` stack; Esc to return
@@ -92,11 +93,10 @@ chess/
 ## Backend: Key Implementation Details
 
 ### Engine (`services/engine.py`)
-- `ANALYSIS_DEPTH = 18` — depth for batch game analysis (deterministic)
-- `SURPRISE_DEPTH = depth 5` — shallow pass to detect non-obvious moves
-- `ENGINE_THREADS = 4`, `ENGINE_HASH_MB = 256` — tune for hardware
-- Persistent `_eval_engine` singleton for interactive eval (avoids per-request startup)
-- `_eval_lock` (threading.Lock) guards shared engine access
+- `ANALYSIS_DEPTH = 18` — batch review depth; every position searched in parallel on `ENGINE_WORKERS` single-thread engines, hash cleared per position (deterministic)
+- `ENGINE_THREADS` (default cpus−1, max 12) — live-analysis threads, and the default for `ENGINE_WORKERS`
+- `ENGINE_HASH_MB = 256` (live engine), `WORKER_HASH_MB = 64` (per batch worker) — safe defaults; raise in backend/.env
+- Async python-chess engines; disconnecting from `/stream` cancels the review
 
 ### Classification thresholds (WP loss)
 | Classification | Threshold |
@@ -153,7 +153,8 @@ Set via `NEXT_PUBLIC_API_URL` env var (falls back to `http://localhost:8000`).
 | `CORS_ORIGINS` | `https://chess.mic7aelr.com` |
 | `PORT` | `8000` — must match Railway public networking port |
 | `LICHESS_TOKEN` | Optional — higher Lichess API rate limits |
-| `ENGINE_THREADS` | `2` — tune to Railway vCPU count |
+| `ENGINE_THREADS` | `2` — tune to Railway vCPU count (also the default batch worker count) |
+| `ENGINE_HASH_MB` | Optional — live engine hash, default 256 |
 
 ### Frontend (Vercel)
 | Var | Description |
