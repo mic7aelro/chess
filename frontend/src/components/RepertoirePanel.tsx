@@ -11,8 +11,10 @@ import {
   importFromGames,
   type ImportCandidate,
 } from '@/lib/library';
-import type { RepertoireMove, TopLine } from '@/types';
+import type { RepertoireMove } from '@/types';
 import { EngineLines } from '@/components/EngineLines';
+import { useShallow } from 'zustand/react/shallow';
+import { useLive, useLiveEngine } from '@/store/live';
 
 const API = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8000';
 
@@ -242,8 +244,6 @@ export function RepertoirePanel({ onBack }: Props) {
   const [drillPreFen, setDrillPreFen]         = useState<string | null>(null);
 
   // Engine + opening state
-  const [deepLines, setDeepLines] = useState<TopLine[]>([]);
-  const [deepDepth, setDeepDepth] = useState<number | null>(null);
   const [lineCount, setLineCount] = useState<1 | 3>(1);
   const [opening, setOpening]     = useState<{ name: string; eco: string } | null>(null);
   const [tablebase, setTablebase] = useState<TablebaseResult | null>(null);
@@ -268,32 +268,13 @@ export function RepertoirePanel({ onBack }: Props) {
     resetBoard();
   }, [color]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Progressive deepening — runs in build mode whenever the board position changes
-  useEffect(() => {
-    if (mode !== 'build') return;
-    fenRef.current = fen;
-    setDeepLines([]);
-    setDeepDepth(null);
-    let cancelled = false;
-    (async () => {
-      for (const depth of [8, 10, 12, 14, 16, 18]) {
-        if (cancelled || fenRef.current !== fen) break;
-        try {
-          const res = await fetch(`${API}/api/analysis/eval`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ fen, depth }),
-          });
-          if (cancelled || fenRef.current !== fen) break;
-          const data: { eval: number; top_lines: TopLine[]; depth: number } = await res.json();
-          if (cancelled || fenRef.current !== fen) break;
-          setDeepLines(data.top_lines);
-          setDeepDepth(data.depth);
-        } catch { break; }
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [fen, mode]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { fenRef.current = fen; }, [fen]);
+
+  // Live engine lines (build mode) — one cancellable stream per position
+  useLiveEngine(fen, { enabled: mode === 'build' });
+  const live = useLive(useShallow((l) => ({ lines: l.lines, depth: l.depth, fen: l.fen, searching: l.searching })));
+  const deepLines = live.fen === fen ? live.lines : [];
+  const deepDepth = live.fen === fen ? live.depth : null;
 
   // Opening detection (current board position)
   useEffect(() => {
@@ -750,7 +731,8 @@ export function RepertoirePanel({ onBack }: Props) {
                 <EngineLines
                   lines={deepLines.slice(0, lineCount)}
                   isWhiteToMove={chess.turn() === 'w'}
-                  depth={deepDepth ?? undefined}
+                  depth={deepDepth}
+                  searching={live.searching}
                 />
               </div>
             </div>

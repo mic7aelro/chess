@@ -14,7 +14,7 @@ Mercury is a chess game analysis tool that analyses games move-by-move using Sto
 
 | Layer    | Technology |
 |----------|------------|
-| Frontend | Next.js 15, React 19, TypeScript, Tailwind CSS, react-chessboard, chess.js, Recharts, lucide-react |
+| Frontend | Next.js 16, React 19, TypeScript, Tailwind CSS 4, zustand, react-chessboard, chess.js, lucide-react |
 | Backend  | Python 3.12+, FastAPI 0.115, Uvicorn, python-chess, Motor (async MongoDB), python-dotenv, requests |
 | Database | MongoDB Atlas — `chess` DB with `folders`, `games`, `analyses`, `repertoire` collections |
 | Engine   | Stockfish via UCI (python-chess bridge) |
@@ -45,20 +45,24 @@ chess/
 ├── frontend/
 │   ├── src/
 │   │   ├── app/
-│   │   │   ├── page.tsx         # Root — all state, SSE analysis, explore mode
+│   │   │   ├── page.tsx         # App shell: rail / mobile tabs, view switch, keyboard shortcuts
 │   │   │   ├── layout.tsx
-│   │   │   └── globals.css
+│   │   │   └── globals.css      # Design tokens + primitives (.btn, .card, .field, .segmented, .move-cell)
+│   │   ├── store/               # zustand: review.ts (game, cursor, side line, review run), play.ts, live.ts
+│   │   ├── views/               # ReviewBoard / ReviewPanel, PlayView (board + panel per view)
 │   │   ├── components/
-│   │   │   ├── BoardPanel.tsx   # Chessboard, eval bar, highlights
-│   │   │   ├── EngineLines.tsx  # Top engine lines with SVG piece icons
-│   │   │   ├── EvalGraph.tsx    # Recharts area chart, click-to-navigate
-│   │   │   ├── MoveList.tsx     # Move list with inline explore branches
-│   │   │   ├── AccuracyCards.tsx
-│   │   │   ├── EvalBar.tsx
-│   │   │   ├── LibraryPanel.tsx # Folder/game browser, save/load
-│   │   │   └── PgnInput.tsx
+│   │   │   ├── Board.tsx        # react-chessboard wrapper: highlights, arrows, classification badge
+│   │   │   ├── BoardArea.tsx    # Player strips + eval bar + board + nav, sized by ResizeObserver
+│   │   │   ├── EngineLines.tsx  # Live engine lines (click a line to play it as a side line)
+│   │   │   ├── EvalGraph.tsx    # Hand-rolled SVG eval graph, scrub/click to navigate
+│   │   │   ├── MoveList.tsx     # Move list with inline side line
+│   │   │   ├── ReviewSummary.tsx# Accuracy, played-like rating, classification counts
+│   │   │   ├── LibraryPanel.tsx # Folder/game browser (lite listing, analysis fetched on open)
+│   │   │   ├── SaveDialog.tsx, Dialog.tsx, EvalBar.tsx, RepertoirePanel.tsx, Toast.tsx
 │   │   ├── lib/
-│   │   │   └── library.ts       # API calls for library endpoints
+│   │   │   ├── api.ts           # SSE client (review + live), engine/opening/tablebase calls
+│   │   │   ├── chess.ts         # FEN/SAN helpers, eval formatting, classification labels
+│   │   │   └── library.ts       # Library + repertoire endpoints
 │   │   └── types/
 │   │       └── index.ts         # Shared TypeScript interfaces
 │   └── package.json
@@ -83,8 +87,8 @@ chess/
 - **Live analysis** — `GET /api/analysis/live?fen=` streams engine lines per depth (SSE); a newer request or a disconnect stops the search
 - **Best move endpoint** — `/api/analysis/best-move` for play-vs-engine
 - **Tablebase probe** — `/api/analysis/tablebase` proxies Lichess Syzygy (≤7 pieces); shown inline with DTM/DTZ
-- **Explore mode** — drag pieces in analysis to branch; `ExploreFrame` stack; Esc to return
-- **Progressive deepening** — sequential eval requests (depth steps) updating engine lines live
+- **Side lines** — drag pieces, click an engine line, or "Best: …" on a mistake to branch; Esc to return
+- **Live engine** — one SSE stream per position (debounced 90 ms, aborted on navigation)
 - **Library** — save/load games with folder organisation, stored in MongoDB Atlas
 - **Free play mode** — play from start position, then hit Review to analyse
 
@@ -122,22 +126,20 @@ chess/
 
 ## Frontend: Key Implementation Details
 
-### State (all in `page.tsx`)
-| State | Description |
-|-------|-------------|
-| `result` | Full `AnalysisResult` from backend |
-| `selectedPly` | Currently viewed move |
-| `exploreStack` | History of explore positions |
-| `exploreFrame` | Current explore position |
-| `deepLines` | Live engine lines from progressive deepening |
-| `panelState` | `menu | paste | analysis | freeplay | library` |
+### State (zustand, `src/store/`)
+| Store | Holds |
+|-------|-------|
+| `useReview` | `view`, `result`, `pgn`, `reviewId`, `cursor` (0 = start, i = after move i), `branch`/`branchIdx` (side line), review run status |
+| `usePlay` | play-vs-engine phase, colour, level, frames, engine thinking |
+| `useLive` | live engine output for the position on screen (`useLiveEngine(fen)` drives it) |
 
-### Panel states
-- `menu` — landing screen
-- `paste` — PGN input + Analyse button
-- `analysis` — full review UI
-- `freeplay` — free play with move history + Review button
-- `library` — folder/game browser
+Components subscribe with `useShallow` selectors so a new engine depth re-renders only the eval bar and lines.
+
+### Views
+- `review` — analysis board / import → review report, eval graph, moves, side lines
+- `play` — play Stockfish, then send the game to review
+- `library` — saved games (board keeps showing the current review)
+- `repertoire` — opening repertoire builder and drills
 
 ### API base URL
 Set via `NEXT_PUBLIC_API_URL` env var (falls back to `http://localhost:8000`).

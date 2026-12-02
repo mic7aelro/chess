@@ -1,193 +1,167 @@
 'use client';
 
-import { useRef, useEffect } from 'react';
-import type { AnalysisResult, Classification, MoveEval } from '@/types';
-import { ClassificationIcon, CLASSIFICATION_COLOR } from './ClassificationIcon';
-
-export interface ExploreMoveData {
-  san: string;
-  classification: Classification | null;
-}
+import { memo, useEffect, useMemo, useRef } from 'react';
+import { X } from 'lucide-react';
+import type { MoveEval } from '@/types';
+import type { Frame } from '@/store/review';
+import { CLASSIFICATION_COLOR, ClassificationIcon } from './ClassificationIcon';
+import { BAD, CLASSIFICATION_LABEL, NOTABLE, moveNumber, positionKey, whiteToMove } from '@/lib/chess';
 
 interface Props {
-  result: AnalysisResult;
-  selectedPly: number | null;
-  onSelectPly: (ply: number | null) => void;
-  exploreMoves?: ExploreMoveData[];
-  branchPly?: number | null;
-  activeExploreIdx?: number;
-  onSelectExploreMove?: (idx: number) => void;
-  showEval?: boolean;
-  /** Map of normalised FEN → prep SAN for deviation detection */
-  repertoirePrep?: Map<string, string>;
+  moves: MoveEval[];
+  startFen: string;
+  cursor: number;
+  exploring: boolean;
+  onSelect: (cursor: number) => void;
+  branch?: { at: number; frames: Frame[] } | null;
+  branchIdx?: number;
+  onSelectBranch?: (idx: number) => void;
+  onCloseBranch?: () => void;
+  /** normalised FEN → SAN from the user's repertoire */
+  prep?: Map<string, string>;
 }
 
-function formatEval(cp: number): string {
-  if (cp >= 10000)  return `M${cp - 10000}`;
-  if (cp <= -10000) return `-M${-cp - 10000}`;
-  const pawns = cp / 100;
-  return (pawns > 0 ? '+' : '') + pawns.toFixed(2);
+interface Row {
+  num: number;
+  white?: { move: MoveEval; cursor: number };
+  black?: { move: MoveEval; cursor: number };
 }
 
-function evalColor(cp: number): string {
-  if (cp > 150) return 'text-white';
-  if (cp > 0) return 'text-zinc-300';
-  if (cp > -150) return 'text-zinc-400';
-  return 'text-zinc-500';
-}
+function MoveListImpl({ moves, startFen, cursor, exploring, onSelect, branch, branchIdx = -1, onSelectBranch, onCloseBranch, prep }: Props) {
+  const ref = useRef<HTMLDivElement>(null);
 
-const SHOW_ICON = new Set<Classification>(['brilliant', 'great', 'book', 'blunder']);
-
-function normFen(fen: string) {
-  return fen.split(' ').slice(0, 4).join(' ');
-}
-
-export function MoveList({ result, selectedPly, onSelectPly, exploreMoves, branchPly, activeExploreIdx, onSelectExploreMove, showEval = true, repertoirePrep }: Props) {
-  const { moves } = result;
-  const hasBranch = !!exploreMoves?.length;
-  const containerRef = useRef<HTMLDivElement>(null);
-
-  // Map ply → FEN before that move (used for repertoire deviation lookup)
-  const fenBeforeByPly = new Map<number, string>();
-  if (repertoirePrep) {
-    moves.forEach((m, i) => {
-      fenBeforeByPly.set(m.ply, normFen(i === 0 ? result.starting_fen : moves[i - 1].fen));
+  const { rows, fenBefore } = useMemo(() => {
+    const rows: Row[] = [];
+    const fenBefore: string[] = [];
+    moves.forEach((move, i) => {
+      const before = i === 0 ? startFen : moves[i - 1].fen;
+      fenBefore.push(before);
+      const num = moveNumber(before);
+      const entry = { move, cursor: i + 1 };
+      if (whiteToMove(before)) rows.push({ num, white: entry });
+      else if (rows.length && rows[rows.length - 1].num === num && !rows[rows.length - 1].black) rows[rows.length - 1].black = entry;
+      else rows.push({ num, black: entry });
     });
-  }
+    return { rows, fenBefore };
+  }, [moves, startFen]);
 
   useEffect(() => {
-    containerRef.current
-      ?.querySelector<HTMLElement>('[data-active="true"]')
-      ?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-  }, [selectedPly]);
+    const el = ref.current?.querySelector<HTMLElement>('[aria-current="true"]');
+    el?.scrollIntoView({ block: 'nearest' });
+  }, [cursor, branchIdx, exploring]);
 
-  // Group into pairs
-  const pairs: Array<{ moveNum: number; white: MoveEval; black?: MoveEval }> = [];
-  for (let i = 0; i < moves.length; i += 2) {
-    pairs.push({
-      moveNum: Math.floor(moves[i].ply / 2),
-      white: moves[i],
-      black: moves[i + 1],
-    });
+  const active = exploring ? -1 : cursor;
+  const branchAfterRow = branch ? rows.findIndex((r) => r.black?.cursor === branch.at || (!r.black && r.white?.cursor === branch.at)) : -1;
+  const branchMidRow = branch ? rows.findIndex((r) => r.black && r.white?.cursor === branch.at) : -1;
+
+  const sideLine = branch && branch.frames.length > 0 && (
+    <SideLine
+      frames={branch.frames}
+      startFen={branch.at === 0 ? startFen : moves[branch.at - 1].fen}
+      activeIdx={exploring ? branchIdx : -1}
+      onSelect={onSelectBranch}
+      onClose={onCloseBranch}
+    />
+  );
+
+  if (!moves.length && !branch) {
+    return <p className="px-4 py-10 text-center text-[13px] text-fg-3">No moves yet. Drag a piece to start a line.</p>;
   }
 
   return (
-    <div ref={containerRef} className="divide-y divide-zinc-800/50">
-      {/* Branch from start position (branchPly === null) */}
-      {hasBranch && (branchPly === null || branchPly === 0) && (
-        <ExploreBranch moves={exploreMoves!} branchPly={branchPly} activeIdx={activeExploreIdx} onSelectMove={onSelectExploreMove} />
-      )}
-
-      {pairs.map(({ moveNum, white, black }) => {
-        const branchAfterWhite = hasBranch && branchPly === white.ply;
-        const branchAfterBlack = hasBranch && black && branchPly === black.ply;
-
-        return (
-          <div key={moveNum}>
-            <div className="grid grid-cols-[2rem_1fr_1fr] gap-x-3 px-4 py-1 text-sm items-center">
-              <span className="text-zinc-600 text-xs">{moveNum}</span>
-              <MoveColumn move={white} selected={selectedPly === white.ply} onSelect={onSelectPly} showEval={showEval} prepSan={repertoirePrep && fenBeforeByPly.has(white.ply) ? repertoirePrep.get(fenBeforeByPly.get(white.ply)!) : undefined} />
-              {black
-                ? <MoveColumn move={black} selected={selectedPly === black.ply} onSelect={onSelectPly} showEval={showEval} prepSan={repertoirePrep && fenBeforeByPly.has(black.ply) ? repertoirePrep.get(fenBeforeByPly.get(black.ply)!) : undefined} />
-                : <span />}
-            </div>
-
-            {/* Branch after white's move in this pair */}
-            {branchAfterWhite && <ExploreBranch moves={exploreMoves!} indentWhite branchPly={branchPly} activeIdx={activeExploreIdx} onSelectMove={onSelectExploreMove} />}
-
-            {/* Branch after black's move in this pair */}
-            {branchAfterBlack && <ExploreBranch moves={exploreMoves!} branchPly={branchPly} activeIdx={activeExploreIdx} onSelectMove={onSelectExploreMove} />}
+    <div ref={ref} className="flex flex-col py-1">
+      {branch && branch.at === 0 && sideLine}
+      {rows.map((row, r) => (
+        <div key={r}>
+          <div className="grid grid-cols-[2.5rem_1fr_1fr] items-center px-2">
+            <span className="tnum pl-2 font-mono text-[12px] text-fg-3">{row.num}.</span>
+            {row.white ? (
+              <Cell entry={row.white} active={active === row.white.cursor} onSelect={onSelect}
+                prepSan={prep?.get(positionKey(fenBefore[row.white.cursor - 1]))} />
+            ) : <span className="move-cell text-fg-3">…</span>}
+            {row.black ? (
+              <Cell entry={row.black} active={active === row.black.cursor} onSelect={onSelect}
+                prepSan={prep?.get(positionKey(fenBefore[row.black.cursor - 1]))} />
+            ) : <span />}
           </div>
-        );
-      })}
+          {r === branchMidRow && sideLine}
+          {r === branchAfterRow && branch && branch.at !== 0 && sideLine}
+        </div>
+      ))}
     </div>
   );
 }
 
-function MoveColumn({
-  move, selected, onSelect, showEval, prepSan,
-}: { move: MoveEval; selected: boolean; onSelect: (ply: number | null) => void; showEval: boolean; prepSan?: string }) {
-  const showIcon = move.classification && SHOW_ICON.has(move.classification);
-  // Out of prep: position was in repertoire but played move differs
+const Cell = memo(function Cell({ entry, active, onSelect, prepSan }: {
+  entry: { move: MoveEval; cursor: number };
+  active: boolean;
+  onSelect: (cursor: number) => void;
+  prepSan?: string;
+}) {
+  const { move } = entry;
+  const cls = move.classification;
+  const notable = cls && NOTABLE.has(cls);
   const outOfPrep = prepSan != null && !move.is_book && move.san !== prepSan;
   return (
     <button
-      data-active={selected ? 'true' : 'false'}
-      onClick={() => onSelect(move.ply)}
-      className={`w-full flex items-center min-w-0 rounded px-1.5 py-0.5 transition-colors cursor-pointer ${
-        showEval ? 'justify-between' : 'justify-start'
-      } ${selected ? 'bg-zinc-700/60' : 'hover:bg-zinc-800/40'}`}
+      type="button"
+      className="move-cell"
+      aria-current={active}
+      onClick={() => onSelect(entry.cursor)}
+      title={cls ? CLASSIFICATION_LABEL[cls] + (move.best_san && BAD.has(cls) ? ` · best was ${move.best_san}` : '') : undefined}
     >
-      <div className="flex items-center gap-1 min-w-0">
-        <span className="font-mono">{move.san}</span>
-        {showIcon && move.classification && (
-          <span className="shrink-0 flex items-center">
-            <ClassificationIcon classification={move.classification} size={14} />
-          </span>
-        )}
-        {outOfPrep && (
-          <span className="text-[10px] font-semibold text-amber-400/80 shrink-0" title={`Prep: ${prepSan}`}>
-            ↩{prepSan}
-          </span>
-        )}
-      </div>
-      {showEval && (
-        <span className={`text-xs font-mono shrink-0 ml-2 ${evalColor(move.eval)}`}>
-          {formatEval(move.eval)}
+      {notable && (
+        <span className="flex shrink-0 items-center justify-center rounded-full" style={{ width: 15, height: 15, backgroundColor: CLASSIFICATION_COLOR[cls] }}>
+          <ClassificationIcon classification={cls} size={10} color="#fff" />
+        </span>
+      )}
+      <span className="truncate" style={notable ? { color: CLASSIFICATION_COLOR[cls] } : undefined}>{move.san}</span>
+      {outOfPrep && (
+        <span className="ml-auto shrink-0 font-sans text-[10px] font-semibold text-[var(--c-inaccuracy)]" title={`Your prep: ${prepSan}`}>
+          prep {prepSan}
         </span>
       )}
     </button>
   );
-}
+});
 
-
-function ExploreBranch({
-  moves,
-  indentWhite,
-  branchPly,
-  activeIdx,
-  onSelectMove,
-}: {
-  moves: ExploreMoveData[];
-  indentWhite?: boolean;
-  branchPly?: number | null;
-  activeIdx?: number;
-  onSelectMove?: (idx: number) => void;
+function SideLine({ frames, startFen, activeIdx, onSelect, onClose }: {
+  frames: Frame[];
+  startFen: string;
+  activeIdx: number;
+  onSelect?: (idx: number) => void;
+  onClose?: () => void;
 }) {
+  const items = frames.map((f, i) => {
+    const before = i === 0 ? startFen : frames[i - 1].fen;
+    const white = whiteToMove(before);
+    const showNum = i === 0 || white;
+    return { f, i, label: showNum ? `${moveNumber(before)}${white ? '.' : '…'}` : null };
+  });
   return (
-    <div className={`px-4 py-1.5 border-l-2 border-zinc-700 ${indentWhite ? 'ml-10' : 'ml-4'} mr-4 mb-1 rounded-sm bg-zinc-900/40`}>
-      <div className="flex flex-wrap gap-x-1 gap-y-0.5 items-center">
-        <span className="text-zinc-600 text-xs mr-1">↳</span>
-        {moves.map((m, i) => {
-          const ply = (branchPly ?? 0) + 1 + i;
-          const moveNum = Math.ceil(ply / 2);
-          const isWhite = ply % 2 === 1;
-          const showNum = i === 0 || isWhite;
-          const isActive = activeIdx === i;
-          return (
-            <span key={i} className="flex items-center gap-0.5">
-              {showNum && (
-                <span className="text-zinc-500 text-xs font-mono select-none">
-                  {moveNum}{isWhite ? '.' : '...'}
-                </span>
-              )}
-              <button
-                onClick={() => onSelectMove?.(i)}
-                className={`font-mono text-xs rounded px-1 py-0.5 transition-colors cursor-pointer ${
-                  isActive ? 'bg-zinc-700/60 text-white' : 'text-zinc-300 hover:bg-zinc-700/40 hover:text-white'
-                }`}
-              >
-                {m.san}
-              </button>
-              {m.classification && SHOW_ICON.has(m.classification) && (
-                <span className="flex items-center">
-                  <ClassificationIcon classification={m.classification} size={11} />
-                </span>
-              )}
-            </span>
-          );
-        })}
+    <div className="fade-up mx-3 my-1 flex items-start gap-2 rounded-[var(--r-sm)] border border-line bg-bg-1 py-1.5 pl-3 pr-1">
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-0.5 gap-y-0.5">
+        {items.map(({ f, i, label }) => (
+          <span key={i} className="flex items-center">
+            {label && <span className="tnum mr-0.5 font-mono text-[11px] text-fg-3">{label}</span>}
+            <button
+              type="button"
+              onClick={() => onSelect?.(i)}
+              aria-current={activeIdx === i}
+              className="rounded px-1 py-0.5 font-mono text-[12px] text-fg-1 transition-colors hover:bg-bg-3 hover:text-fg-0 aria-[current=true]:bg-bg-4 aria-[current=true]:text-fg-0"
+            >
+              {f.san}
+            </button>
+          </span>
+        ))}
       </div>
+      {onClose && (
+        <button type="button" onClick={onClose} className="icon-btn !h-6 !w-6 shrink-0" title="Discard side line (Esc)" aria-label="Discard side line">
+          <X size={13} />
+        </button>
+      )}
     </div>
   );
 }
+
+export const MoveList = memo(MoveListImpl);

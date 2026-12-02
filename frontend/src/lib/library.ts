@@ -1,4 +1,5 @@
 import type { AnalysisResult, RepertoireMove } from '@/types';
+import { API } from './api';
 
 export interface SavedFolder {
   id: string;
@@ -15,10 +16,11 @@ export interface SavedReview {
   black?: string;
   date?: string;
   savedAt: number;
-  result: AnalysisResult;
+  /** Present on full fetches; omitted by the lite listing. */
+  result?: AnalysisResult;
 }
 
-const BASE = `${process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8000'}/library`;
+const BASE = `${API}/library`;
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {
@@ -63,12 +65,18 @@ export async function deleteFolder(id: string): Promise<void> {
 // Games / Reviews
 // ---------------------------------------------------------------------------
 
+/** Saved games without their analyses (fast). */
 export async function getReviews(): Promise<SavedReview[]> {
-  return req<SavedReview[]>('/games');
+  return req<SavedReview[]>('/games?lite=1');
+}
+
+/** One saved game including its analysis. */
+export async function getReview(id: string): Promise<SavedReview> {
+  return req<SavedReview>(`/games/${id}`);
 }
 
 export async function saveReview(
-  data: Omit<SavedReview, 'id' | 'savedAt'>,
+  data: Omit<SavedReview, 'id' | 'savedAt' | 'folderId'> & { folderId?: string | null; result: AnalysisResult },
 ): Promise<SavedReview> {
   return req<SavedReview>('/games', {
     method: 'POST',
@@ -101,7 +109,7 @@ export async function updateReviewAnalysis(
 // Repertoire
 // ---------------------------------------------------------------------------
 
-const REP_BASE = `${process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8000'}/repertoire`;
+const REP_BASE = `${API}/repertoire`;
 
 async function repReq<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${REP_BASE}${path}`, {
