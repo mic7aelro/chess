@@ -10,7 +10,7 @@ import { useLive, useLiveEngine } from '@/store/live';
 import { useReview } from '@/store/review';
 import { fetchOpening } from '@/lib/api';
 import { moveNumber, whiteToMove, START_FEN } from '@/lib/chess';
-import { PanelHeader } from './ReviewPanel';
+import { PanelHeader } from '@/components/PanelHeader';
 
 export function PlayBoard() {
   const p = usePlay(useShallow((s) => ({

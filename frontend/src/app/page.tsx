@@ -6,8 +6,10 @@ import { BookOpen, Library, ScrollText, Swords } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { ToastProvider, useToast } from '@/components/Toast';
 import { LibraryPanel } from '@/components/LibraryPanel';
+import { Workspace } from '@/components/Workspace';
 import { ReviewBoard } from '@/views/ReviewBoard';
-import { PanelHeader, ReviewPanel } from '@/views/ReviewPanel';
+import { ReviewPanel } from '@/views/ReviewPanel';
+import { PanelHeader } from '@/components/PanelHeader';
 import { PlayBoard, PlayPanel } from '@/views/PlayView';
 import { useReview, type View } from '@/store/review';
 import { usePlay } from '@/store/play';
@@ -59,7 +61,7 @@ function App() {
 
       <main className="min-h-0 flex-1 overflow-y-auto pb-16 md:overflow-hidden md:pb-0">
         {view === 'repertoire' ? (
-          <div className="h-full min-h-0"><RepertoirePanel onBack={() => setView('review')} /></div>
+          <RepertoirePanel />
         ) : (
           <Workspace
             board={view === 'play' ? <PlayBoard /> : <ReviewBoard />}
@@ -83,19 +85,6 @@ function App() {
           </button>
         ))}
       </nav>
-    </div>
-  );
-}
-
-function Workspace({ board, panel }: { board: React.ReactNode; panel: React.ReactNode }) {
-  return (
-    <div className="flex min-h-0 flex-col md:h-full md:flex-row">
-      <section aria-label="Board" className="flex min-w-0 shrink-0 justify-center px-3 pt-2 md:h-full md:flex-1 md:px-8 md:py-4">
-        {board}
-      </section>
-      <aside className="min-h-[60vh] border-line bg-bg-1 md:h-full md:min-h-0 md:w-[var(--panel-w)] md:shrink-0 md:border-l max-md:border-t">
-        {panel}
-      </aside>
     </div>
   );
 }

@@ -25,6 +25,7 @@ export interface BoardProps {
   interactive?: boolean;
 }
 
+const NO_MARKS: Record<string, true> = {};
 const LIGHT = '#eeeed2';
 const DARK = '#769656';
 const LAST_FROM = 'rgb(255 221 87 / 0.38)';
@@ -45,7 +46,7 @@ function BoardImpl({
   const [sel, setSel] = useState<{ fen: string; sq: string | null }>({ fen, sq: null });
   const [marks, setMarks] = useState<{ fen: string; squares: Record<string, true> }>({ fen, squares: {} });
   const selected = sel.fen === fen ? sel.sq : null;
-  const marked = marks.fen === fen ? marks.squares : {};
+  const marked = marks.fen === fen ? marks.squares : NO_MARKS;
   const setSelected = (sq: string | null) => setSel({ fen, sq });
   const setMarked = (squares: Record<string, true>) => setMarks({ fen, squares });
 

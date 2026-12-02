@@ -1,831 +1,503 @@
 'use client';
 
-import dynamic from 'next/dynamic';
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
-import { Trash2, Download, Dumbbell, BookOpen, Settings } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
+import { Check, Download, Dumbbell, Hammer, RotateCcw, Trash2, X } from 'lucide-react';
 import {
-  getRepertoire,
   addRepertoireMove,
   deleteRepertoireMove,
+  getRepertoire,
   importFromGames,
   type ImportCandidate,
 } from '@/lib/library';
+import { fetchOpening } from '@/lib/api';
+import { START_FEN, positionKey, whiteToMove } from '@/lib/chess';
 import type { RepertoireMove } from '@/types';
-import { EngineLines } from '@/components/EngineLines';
-import { useShallow } from 'zustand/react/shallow';
+import { BoardArea } from './BoardArea';
+import { EngineLines } from './EngineLines';
+import { TablebaseCard } from './TablebaseCard';
+import { Workspace } from './Workspace';
+import { useToast } from './Toast';
 import { useLive, useLiveEngine } from '@/store/live';
-
-const API = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8000';
-
-const Chessboard = dynamic(
-  () => import('react-chessboard').then((m) => m.Chessboard),
-  { ssr: false },
-);
+import { PanelHeader } from './PanelHeader';
 
 // ---------------------------------------------------------------------------
-// Types
+// Tree
 // ---------------------------------------------------------------------------
 interface TreeNode {
   san: string;
-  fen: string;         // FEN after this move
-  fenBefore: string;   // FEN before this move (key for repertoire lookup)
-  moveUci: string;     // UCI of this move (needed for delete)
+  fen: string;         // after this move
+  fenBefore: string;   // repertoire key
+  moveUci: string;
   isPlayer: boolean;
-  moveNum: number;
   children: TreeNode[];
 }
 
+interface Step { fen: string; san: string; from: string; to: string }
+
 type Mode = 'build' | 'drill';
 
-interface Props {
-  onBack: () => void;
-}
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-function normFen(f: string) {
-  return f.split(' ').slice(0, 4).join(' ');
-}
-
-const STARTING_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
-
-interface TablebaseResult { category: string; dtm: number | null; dtz: number | null }
-
-function buildTree(
-  fen: string,
-  movesMap: Map<string, RepertoireMove[]>,
-  depth = 0,
-): TreeNode[] {
-  if (depth > 30) return [];
-
-  const movesFromHere = movesMap.get(normFen(fen)) ?? [];
-  const result: TreeNode[] = [];
-
-  for (const mv of movesFromHere) {
-    const from  = mv.move.slice(0, 2);
-    const to    = mv.move.slice(2, 4);
-    const promo = mv.move.length > 4 ? mv.move[4] : undefined;
-    try {
-      const copy = new Chess(fen);
-      const moved = copy.move({ from, to, ...(promo ? { promotion: promo } : {}) });
-      if (!moved) continue;
-      const newFen = copy.fen();
-      result.push({
-        san: mv.san,
-        fen: newFen,
-        fenBefore: fen,
-        moveUci: mv.move,
-        isPlayer: mv.isPlayerMove,
-        moveNum: copy.moveNumber(),
-        children: buildTree(newFen, movesMap, depth + 1),
-      });
-    } catch { continue; }
+function applyUci(fen: string, uci: string): Step | null {
+  try {
+    const c = new Chess(fen);
+    const m = c.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), ...(uci.length > 4 ? { promotion: uci[4] } : {}) });
+    return { fen: c.fen(), san: m.san, from: m.from, to: m.to };
+  } catch {
+    return null;
   }
-
-  return result;
 }
 
-// ---------------------------------------------------------------------------
-// Tree renderer — inline chains, branches indented
-// ---------------------------------------------------------------------------
-
-/** Returns the move-number prefix to show before a move in the inline chain. */
-function getMovePrefix(fenBefore: string, moveNum: number, i: number): string | null {
-  const isWhite = fenBefore.split(' ')[1] === 'w';
-  if (i === 0) return isWhite ? `${moveNum}.` : `${moveNum - 1}…`;
-  if (isWhite) return `${moveNum}.`; // white always shows number (follows black's move)
-  return null; // black after white: number implied inline
+function buildTree(fen: string, byPos: Map<string, RepertoireMove[]>, seen = new Set<string>()): TreeNode[] {
+  const key = positionKey(fen);
+  if (seen.has(key) || seen.size > 60) return []; // transpositions / cycles
+  const next = new Set(seen).add(key);
+  const out: TreeNode[] = [];
+  for (const mv of byPos.get(key) ?? []) {
+    const step = applyUci(fen, mv.move);
+    if (!step) continue;
+    out.push({ san: mv.san, fen: step.fen, fenBefore: fen, moveUci: mv.move, isPlayer: mv.isPlayerMove, children: buildTree(step.fen, byPos, next) });
+  }
+  return out;
 }
 
-function LineView({
-  startNode,
-  playerColor,
-  onNavigate,
-  activeFen,
-  onDelete,
-  openingCache,
-  isSubLine = false,
-}: {
-  startNode: TreeNode;
-  playerColor: 'white' | 'black';
-  onNavigate: (fen: string) => void;
-  activeFen: string;
-  onDelete: (fenBefore: string, moveUci: string) => void;
-  openingCache: Map<string, string>;
-  isSubLine?: boolean;
+function prefix(fenBefore: string, first: boolean): string | null {
+  const n = Number(fenBefore.split(' ')[5] ?? 1);
+  if (whiteToMove(fenBefore)) return `${n}.`;
+  return first ? `${n}…` : null;
+}
+
+const Line = memo(function Line({ start, activeKey, names, onGo, onDelete, sub = false }: {
+  start: TreeNode;
+  activeKey: string;
+  names: Map<string, string>;
+  onGo: (fen: string) => void;
+  onDelete: (n: TreeNode) => void;
+  sub?: boolean;
 }) {
-  // Collect the linear chain: keep going while there's exactly one child.
   const chain: TreeNode[] = [];
-  let cur: TreeNode | null = startNode;
-  while (cur) {
-    chain.push(cur);
-    cur = cur.children.length === 1 ? cur.children[0] : null;
-  }
-  const lastNode = chain[chain.length - 1];
-  const branches = lastNode.children; // 0 (leaf) or 2+ (branch point)
-  const lineName = openingCache.get(normFen(lastNode.fen));
-
+  for (let cur: TreeNode | null = start; cur; cur = cur.children.length === 1 ? cur.children[0] : null) chain.push(cur);
+  const last = chain[chain.length - 1];
+  const name = names.get(positionKey(last.fen));
   return (
-    <div className={isSubLine ? 'ml-3 border-l border-white/10 pl-2 mt-0.5' : 'mt-0.5'}>
-      {/* Inline move sequence */}
+    <div className={sub ? 'ml-2.5 border-l border-line-strong pl-2.5' : ''}>
       <div className="flex flex-wrap items-center gap-x-0.5 gap-y-0.5 py-0.5">
-        {isSubLine && <span className="text-white/20 text-xs mr-0.5 shrink-0">↳</span>}
-        {chain.map((node, i) => {
-          const prefix = getMovePrefix(node.fenBefore, node.moveNum, i);
-          const isActive = normFen(node.fen) === normFen(activeFen);
+        {chain.map((n, i) => {
+          const p = prefix(n.fenBefore, i === 0);
+          const active = positionKey(n.fen) === activeKey;
           return (
-            <span key={i} className="flex items-center gap-0.5">
-              {prefix && (
-                <span className="text-white/30 text-xs font-mono shrink-0">{prefix}</span>
-              )}
-              <span className="relative group/move inline-flex">
+            <span key={i} className="group/m relative flex items-center">
+              {p && <span className="tnum mr-0.5 font-mono text-[11px] text-fg-3">{p}</span>}
+              <button
+                type="button"
+                onClick={() => onGo(n.fen)}
+                aria-current={active}
+                title={n.isPlayer ? 'Your move' : 'Expected reply'}
+                className={`rounded px-1 py-0.5 font-mono text-[12.5px] transition-colors hover:bg-bg-3 aria-[current=true]:bg-bg-4 aria-[current=true]:text-fg-0 ${
+                  n.isPlayer ? 'font-semibold text-fg-0' : 'text-fg-2'
+                }`}
+              >
+                {n.san}
+              </button>
+              {n.isPlayer && (
                 <button
-                  onClick={() => onNavigate(node.fen)}
-                  className={`text-sm font-mono px-1 py-0.5 rounded transition-colors ${
-                    node.isPlayer
-                      ? isActive
-                        ? 'text-white font-bold bg-white/15'
-                        : 'text-white font-semibold hover:bg-white/10'
-                      : isActive
-                        ? 'text-white/70 bg-white/10'
-                        : 'text-white/50 hover:text-white/80 hover:bg-white/5'
-                  }`}
+                  type="button"
+                  onClick={() => onDelete(n)}
+                  aria-label={`Delete ${n.san} and the line after it`}
+                  className="absolute -right-1 -top-1.5 hidden h-4 w-4 items-center justify-center rounded-full bg-bg-4 text-fg-2 hover:text-neg group-hover/m:flex"
                 >
-                  {node.san}
+                  <Trash2 size={9} />
                 </button>
-                {node.isPlayer && (
-                  <button
-                    onClick={(e) => { e.stopPropagation(); onDelete(node.fenBefore, node.moveUci); }}
-                    className="absolute -top-1 -right-1 opacity-0 group-hover/move:opacity-100 text-white/20 hover:text-red-400 transition-all"
-                  >
-                    <Trash2 size={9} />
-                  </button>
-                )}
-              </span>
+              )}
             </span>
           );
         })}
       </div>
-      {/* Opening name on its own line so it never gets squeezed */}
-      {lineName && (
-        <p className="text-[10px] text-white/25 italic pl-1 pb-0.5 leading-tight" title={lineName}>
-          {lineName}
-        </p>
-      )}
-      {/* Branch alternatives */}
-      {branches.map((child, i) => (
-        <LineView
-          key={i}
-          startNode={child}
-          playerColor={playerColor}
-          onNavigate={onNavigate}
-          activeFen={activeFen}
-          onDelete={onDelete}
-          openingCache={openingCache}
-          isSubLine
-        />
+      {name && <p className="truncate pb-1 pl-1 text-[11px] text-fg-3" title={name}>{name}</p>}
+      {last.children.map((c, i) => (
+        <Line key={i} start={c} activeKey={activeKey} names={names} onGo={onGo} onDelete={onDelete} sub />
       ))}
     </div>
   );
-}
+});
 
-function TreeView({
-  nodes,
-  onNavigate,
-  activeFen,
-  onDelete,
-  playerColor,
-  openingCache,
-}: {
-  nodes: TreeNode[];
-  onNavigate: (fen: string) => void;
-  activeFen: string;
-  onDelete: (fenBefore: string, moveUci: string) => void;
-  playerColor: 'white' | 'black';
-  openingCache: Map<string, string>;
-}) {
-  if (nodes.length === 0) return null;
-  return (
-    <div>
-      {nodes.map((node, i) => (
-        <LineView
-          key={i}
-          startNode={node}
-          playerColor={playerColor}
-          onNavigate={onNavigate}
-          activeFen={activeFen}
-          onDelete={onDelete}
-          openingCache={openingCache}
-        />
-      ))}
-    </div>
+// ---------------------------------------------------------------------------
+// Panel
+// ---------------------------------------------------------------------------
+export function RepertoirePanel() {
+  const { toast } = useToast();
+  const [color, setColor] = useState<'white' | 'black'>('white');
+  const [mode, setMode] = useState<Mode>('build');
+  const [moves, setMoves] = useState<RepertoireMove[]>([]);
+  const [loaded, setLoaded] = useState(false);
+  const [base, setBase] = useState(START_FEN);
+  const [path, setPath] = useState<Step[]>([]);
+  const [drill, setDrill] = useState<{ result: 'correct' | 'wrong' | null; expected: string | null; correct: number; total: number }>(
+    { result: null, expected: null, correct: 0, total: 0 },
   );
-}
+  const [opening, setOpening] = useState<{ fen: string; name: string; eco: string } | null>(null);
+  const [names, setNames] = useState<Map<string, string>>(new Map());
+  const [importing, setImporting] = useState(false);
+  const [candidates, setCandidates] = useState<ImportCandidate[] | null>(null);
+  const fetchedNames = useRef(new Set<string>());
+  const opponentTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-// ---------------------------------------------------------------------------
-// Main component
-// ---------------------------------------------------------------------------
-export function RepertoirePanel({ onBack }: Props) {
-  const [color, setColor]           = useState<'white' | 'black'>('white');
-  const [mode, setMode]             = useState<Mode>('build');
-  const [moves, setMoves]           = useState<RepertoireMove[]>([]);
-  const [chess, setChess]           = useState(() => new Chess());
-  const [fen, setFen]               = useState(STARTING_FEN);
-  const [history, setHistory]       = useState<string[]>([]);
-  const [importing, setImporting]   = useState(false);
-  const [candidates, setCandidates] = useState<ImportCandidate[]>([]);
+  const fen = path.length ? path[path.length - 1].fen : base;
+  const last = path[path.length - 1] ?? null;
 
-  // Drill state
-  const [drillResult, setDrillResult]         = useState<'correct' | 'wrong' | null>(null);
-  const [drillScore, setDrillScore]           = useState({ correct: 0, total: 0 });
-  const [drillExpected, setDrillExpected]     = useState<string | null>(null);
-  const [drillPreFen, setDrillPreFen]         = useState<string | null>(null);
-
-  // Engine + opening state
-  const [lineCount, setLineCount] = useState<1 | 3>(1);
-  const [opening, setOpening]     = useState<{ name: string; eco: string } | null>(null);
-  const [tablebase, setTablebase] = useState<TablebaseResult | null>(null);
-  const [openingCache, setOpeningCache] = useState<Map<string, string>>(new Map());
-  const fenRef         = useRef<string>('');
-  const movesMapRef    = useRef<Map<string, RepertoireMove[]>>(new Map());
-  const fetchedFensRef = useRef(new Set<string>());
-
-  // Fenhistory for arrow-key navigation
-  const [fenHistory, setFenHistory] = useState<string[]>([STARTING_FEN]);
-
-  // ---------------------------------------------------------------------------
-  // Load repertoire
-  // ---------------------------------------------------------------------------
-  const loadRepertoire = useCallback(async () => {
-    try { setMoves(await getRepertoire(color)); }
-    catch (e) { console.error('Failed to load repertoire', e); }
-  }, [color]);
-
+  // ── Data ────────────────────────────────────────────────────────────────
   useEffect(() => {
-    loadRepertoire();
-    resetBoard();
-  }, [color]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  useEffect(() => { fenRef.current = fen; }, [fen]);
-
-  // Live engine lines (build mode) — one cancellable stream per position
-  useLiveEngine(fen, { enabled: mode === 'build' });
-  const live = useLive(useShallow((l) => ({ lines: l.lines, depth: l.depth, fen: l.fen, searching: l.searching })));
-  const deepLines = live.fen === fen ? live.lines : [];
-  const deepDepth = live.fen === fen ? live.depth : null;
-
-  // Opening detection (current board position)
-  useEffect(() => {
-    if (fen === STARTING_FEN) { setOpening(null); return; }
     let cancelled = false;
-    fetch(`${API}/api/analysis/opening`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fen }),
-    })
-      .then(r => r.json())
-      .then(d => { if (!cancelled && d?.name) setOpening({ name: d.name, eco: d.eco ?? '' }); })
-      .catch(() => {});
+    getRepertoire(color)
+      .then((m) => { if (!cancelled) { setMoves(m); setLoaded(true); } })
+      .catch(() => { if (!cancelled) { setLoaded(true); toast('Couldn’t load your repertoire', 'error'); } });
     return () => { cancelled = true; };
+  }, [color, toast]);
+
+  const byPos = useMemo(() => {
+    const m = new Map<string, RepertoireMove[]>();
+    for (const mv of moves) {
+      const k = positionKey(mv.fen);
+      m.set(k, [...(m.get(k) ?? []), mv]);
+    }
+    return m;
+  }, [moves]);
+
+  const prep = useMemo(() => {
+    const m = new Map<string, RepertoireMove>();
+    for (const mv of moves) if (mv.isPlayerMove) m.set(positionKey(mv.fen), mv);
+    return m;
+  }, [moves]);
+
+  const tree = useMemo(() => buildTree(START_FEN, byPos), [byPos]);
+  const prepHere = prep.get(positionKey(fen)) ?? null;
+  const playerTurn = whiteToMove(fen) === (color === 'white');
+
+  // Opening names for the end of every line in the tree (cached per position).
+  useEffect(() => {
+    const ends: string[] = [];
+    const walk = (nodes: TreeNode[]) => nodes.forEach((n) => { ends.push(n.fen); walk(n.children); });
+    walk(tree);
+    const todo = ends.filter((f) => !fetchedNames.current.has(positionKey(f)));
+    todo.forEach((f) => fetchedNames.current.add(positionKey(f)));
+    todo.forEach((f) => {
+      fetchOpening(f).then((o) => {
+        if (o) setNames((prev) => new Map(prev).set(positionKey(f), `${o.eco} ${o.name}`.trim()));
+      }).catch(() => {});
+    });
+  }, [tree]);
+
+  // Opening at the current position
+  useEffect(() => {
+    if (fen === START_FEN) return;
+    const controller = new AbortController();
+    const t = setTimeout(() => {
+      fetchOpening(fen, controller.signal).then((o) => { if (o) setOpening({ fen, ...o }); }).catch(() => {});
+    }, 150);
+    return () => { clearTimeout(t); controller.abort(); };
   }, [fen]);
 
-  // Tablebase probe — only when ≤7 pieces on the board
-  useEffect(() => {
-    if (mode !== 'build') return;
-    const boardPart = fen.split(' ')[0];
-    const pieceCount = (boardPart.match(/[a-zA-Z]/g) ?? []).length;
-    if (pieceCount > 7) { setTablebase(null); return; }
-    let cancelled = false;
-    fetch(`${API}/api/analysis/tablebase?fen=${encodeURIComponent(fen)}`)
-      .then(r => r.ok ? r.json() : null)
-      .then(data => { if (!cancelled) setTablebase(data ?? null); })
-      .catch(() => { if (!cancelled) setTablebase(null); });
-    return () => { cancelled = true; };
-  }, [fen, mode]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Live engine in build mode only (it would give drill answers away)
+  useLiveEngine(fen, { enabled: mode === 'build' });
+  const live = useLive(useShallow((l) => ({ lines: l.lines, depth: l.depth, fen: l.fen, searching: l.searching, error: l.error, stable: l.stableEval })));
 
-  // Arrow-key navigation
-  const goBack = useCallback(() => {
-    setFenHistory(prev => {
-      if (prev.length <= 1) return prev;
-      const next = prev.slice(0, -1);
-      const prevFen = next[next.length - 1];
-      setChess(new Chess(prevFen));
-      setFen(prevFen);
-      setDrillResult(null);
-      setHistory(h => h.slice(0, -1));
-      return next;
+  // ── Navigation ──────────────────────────────────────────────────────────
+  const reset = useCallback(() => {
+    if (opponentTimer.current) clearTimeout(opponentTimer.current);
+    setBase(START_FEN);
+    setPath([]);
+    setDrill((d) => ({ ...d, result: null, expected: null }));
+  }, []);
+
+  const goTo = useCallback((target: string) => {
+    setBase(target);
+    setPath([]);
+  }, []);
+
+  const back = useCallback(() => {
+    setPath((p) => p.slice(0, -1));
+    setDrill((d) => ({ ...d, result: null }));
+  }, []);
+
+  const toEnd = useCallback(() => {
+    // Follow the first saved move from each position until the line ends.
+    setPath((p) => {
+      const out = [...p];
+      let at = out.length ? out[out.length - 1].fen : base;
+      for (let i = 0; i < 40; i++) {
+        const next = byPos.get(positionKey(at))?.[0];
+        const step = next && applyUci(at, next.move);
+        if (!step) break;
+        out.push(step);
+        at = step.fen;
+      }
+      return out;
     });
-  }, []);
+  }, [byPos, base]);
 
-  const goForward = useCallback(() => {
-    const nextMoves = movesMapRef.current.get(normFen(fenRef.current)) ?? [];
-    if (nextMoves.length === 0) return;
-    const mv = nextMoves[0];
-    const from = mv.move.slice(0, 2);
-    const to   = mv.move.slice(2, 4);
-    const promo = mv.move.length > 4 ? mv.move[4] : undefined;
-    try {
-      const c = new Chess(fenRef.current);
-      const moved = c.move({ from, to, ...(promo ? { promotion: promo } : {}) });
-      if (!moved) return;
-      const newFen = c.fen();
-      setFenHistory(prev => [...prev, newFen]);
-      setHistory(prev => [...prev, moved.san]);
-      setChess(new Chess(newFen));
-      setFen(newFen);
-    } catch {}
-  }, []);
+  const forward = useCallback(() => {
+    const next = byPos.get(positionKey(fen))?.[0];
+    const step = next && applyUci(fen, next.move);
+    if (step) setPath((p) => [...p, step]);
+  }, [byPos, fen]);
 
   useEffect(() => {
     if (mode !== 'build') return;
-    function onKeyDown(e: KeyboardEvent) {
-      if (e.key === 'ArrowLeft')  { e.preventDefault(); goBack(); }
-      if (e.key === 'ArrowRight') { e.preventDefault(); goForward(); }
+    function onKey(e: KeyboardEvent) {
+      const t = e.target as HTMLElement | null;
+      if (t && ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName)) return;
+      if (e.key === 'ArrowLeft') { e.preventDefault(); back(); }
+      if (e.key === 'ArrowRight') { e.preventDefault(); forward(); }
     }
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [mode, goBack, goForward]);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [mode, back, forward]);
 
-  // ---------------------------------------------------------------------------
-  // Moves map & prep map (memoised)
-  // ---------------------------------------------------------------------------
-  // movesMap: normFen → all saved moves from that position (player + opponent)
-  const movesMap = useMemo(() => {
-    const m = new Map<string, RepertoireMove[]>();
-    moves.forEach(mv => {
-      const key = normFen(mv.fen);
-      const arr = m.get(key) ?? [];
-      arr.push(mv);
-      m.set(key, arr);
-    });
-    return m;
-  }, [moves]);
+  useEffect(() => () => { if (opponentTimer.current) clearTimeout(opponentTimer.current); }, []);
 
-  // prepMap: normFen → player move only (for drill / build feedback)
-  const prepMap = useMemo(() => {
-    const m = new Map<string, { san: string; move: string }>();
-    moves.filter(mv => mv.isPlayerMove).forEach(mv => m.set(normFen(mv.fen), { san: mv.san, move: mv.move }));
-    return m;
-  }, [moves]);
-
-  movesMapRef.current = movesMap;
-
-  const tree = useMemo(
-    () => buildTree(STARTING_FEN, movesMap),
-    [movesMap],
-  );
-
-  const prepAtCurrent = prepMap.get(normFen(fen)) ?? null;
-
-  // Pre-fetch opening names for every position in the tree
-  useEffect(() => {
-    const fens = new Set<string>();
-    function collect(nodes: TreeNode[]) {
-      nodes.forEach(n => { fens.add(n.fen); collect(n.children); });
-    }
-    collect(tree);
-    fens.forEach(f => {
-      const key = normFen(f);
-      if (fetchedFensRef.current.has(key)) return;
-      fetchedFensRef.current.add(key);
-      fetch(`${API}/api/analysis/opening`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ fen: f }),
-      })
-        .then(r => r.json())
-        .then(d => { if (d?.name) setOpeningCache(p => new Map(p).set(key, `${d.eco ?? ''} ${d.name}`.trim())); })
-        .catch(() => {});
-    });
-  }, [tree]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // ---------------------------------------------------------------------------
-  // Board reset
-  // ---------------------------------------------------------------------------
-  function resetBoard() {
-    setChess(new Chess());
-    setFen(STARTING_FEN);
-    setHistory([]);
-    setFenHistory([STARTING_FEN]);
-    setDrillResult(null);
-    setDrillExpected(null);
-    setDrillPreFen(null);
+  // ── Build ───────────────────────────────────────────────────────────────
+  function upsert(saved: RepertoireMove) {
+    setMoves((prev) => [...prev.filter((m) => !(positionKey(m.fen) === positionKey(saved.fen) && m.move === saved.move)), saved]);
   }
 
-  function navigateTo(targetFen: string) {
-    setChess(new Chess(targetFen));
-    setFen(targetFen);
-    setFenHistory([targetFen]);
-    setHistory([]);
-    setDrillResult(null);
-  }
-
-  // ---------------------------------------------------------------------------
-  // Build mode
-  // ---------------------------------------------------------------------------
-  async function onBuildDrop(from: string, to: string): Promise<boolean> {
+  function onBuildMove(from: string, to: string): boolean {
     const c = new Chess(fen);
-    let moved;
-    try { moved = c.move({ from, to, promotion: 'q' }); }
-    catch { return false; }
-    if (!moved) return false;
-
-    const newFen = c.fen();
-    const isPlayerMove = (moved.color === 'w') === (color === 'white');
-    const moveUci = moved.from + moved.to + (moved.promotion ?? '');
-
-    try {
-      const saved = await addRepertoireMove({
-        fen: normFen(fen),
-        move: moveUci,
-        san: moved.san,
-        color,
-        isPlayerMove,
-        notes: '',
-      });
-      setMoves(prev => {
-        // Replace any existing entry with the same fen+move combo
-        const filtered = prev.filter(m => !(normFen(m.fen) === normFen(saved.fen) && m.move === saved.move));
-        return [...filtered, saved];
-      });
-    } catch (e) { console.error('Failed to save move', e); }
-
-    setFenHistory(prev => [...prev, newFen]);
-    setHistory(prev => [...prev, moved.san]);
-    setChess(new Chess(newFen));
-    setFen(newFen);
+    let m;
+    try { m = c.move({ from, to, promotion: 'q' }); } catch { return false; }
+    const uci = m.from + m.to + (m.promotion ?? '');
+    const isPlayerMove = (m.color === 'w') === (color === 'white');
+    setPath((p) => [...p, { fen: c.fen(), san: m.san, from: m.from, to: m.to }]);
+    addRepertoireMove({ fen: positionKey(fen), move: uci, san: m.san, color, isPlayerMove, notes: '' })
+      .then(upsert)
+      .catch(() => toast(`Couldn’t save ${m.san}`, 'error'));
     return true;
   }
 
-  async function handleDelete(fenBefore: string, moveUci: string) {
-    const mv = moves.find(m => normFen(m.fen) === normFen(fenBefore) && m.move === moveUci);
+  async function remove(n: TreeNode) {
+    const mv = moves.find((m) => positionKey(m.fen) === positionKey(n.fenBefore) && m.move === n.moveUci);
     if (!mv) return;
+    setMoves((prev) => prev.filter((m) => m.id !== mv.id));
     try {
       await deleteRepertoireMove(mv.fen, mv.move, color);
-      setMoves(prev => prev.filter(m => m.id !== mv.id));
-    } catch (e) { console.error('Failed to delete', e); }
+    } catch {
+      setMoves((prev) => [...prev, mv]);
+      toast(`Couldn’t delete ${mv.san}`, 'error');
+    }
   }
 
-  // ---------------------------------------------------------------------------
-  // Drill mode
-  // ---------------------------------------------------------------------------
+  // ── Drill ───────────────────────────────────────────────────────────────
+  function opponentReply(fromFen: string) {
+    const saved = (byPos.get(positionKey(fromFen)) ?? []).filter((m) => !m.isPlayerMove);
+    let step: Step | null = null;
+    if (saved.length) step = applyUci(fromFen, saved[Math.floor(Math.random() * saved.length)].move);
+    if (!step) {
+      // Prefer a legal reply that lands somewhere you have prep.
+      const c = new Chess(fromFen);
+      const legal = c.moves({ verbose: true });
+      if (!legal.length) return;
+      const prepped = legal.filter((m) => prep.has(positionKey(m.after)));
+      const pick = (prepped.length ? prepped : legal)[Math.floor(Math.random() * (prepped.length || legal.length))];
+      step = { fen: pick.after, san: pick.san, from: pick.from, to: pick.to };
+    }
+    const s = step;
+    setPath((p) => [...p, s]);
+  }
+
   function startDrill() {
     setMode('drill');
-    setDrillScore({ correct: 0, total: 0 });
-    setDrillResult(null);
-    setDrillExpected(null);
-    const startChess = new Chess();
-    setChess(startChess);
-    setFen(STARTING_FEN);
-    setHistory([]);
-    if (color === 'black') {
-      setTimeout(() => playOpponentMove(startChess), 400);
-    }
+    setBase(START_FEN);
+    setPath([]);
+    setDrill({ result: null, expected: null, correct: 0, total: 0 });
+    if (color === 'black') opponentTimer.current = setTimeout(() => opponentReply(START_FEN), 400);
   }
 
-  function playOpponentMove(c: Chess) {
-    // Prefer saved opponent moves from this position
-    const savedOpponent = (movesMap.get(normFen(c.fen())) ?? []).filter(mv => !mv.isPlayerMove);
-    if (savedOpponent.length > 0) {
-      const pick = savedOpponent[Math.floor(Math.random() * savedOpponent.length)];
-      const from  = pick.move.slice(0, 2);
-      const to    = pick.move.slice(2, 4);
-      const promo = pick.move.length > 4 ? pick.move[4] : undefined;
-      try {
-        const copy = new Chess(c.fen());
-        copy.move({ from, to, ...(promo ? { promotion: promo } : {}) });
-        const newFen = copy.fen();
-        setChess(new Chess(newFen));
-        setFen(newFen);
-        setHistory(prev => [...prev, pick.san]);
-        return;
-      } catch { /* fall through to legal-move fallback */ }
-    }
-    // Fallback: pick a legal move that leads to a position with prep
-    const legal = c.moves({ verbose: true });
-    const inTree = legal.filter(lm => {
-      const copy = new Chess(c.fen());
-      copy.move(lm);
-      return prepMap.has(normFen(copy.fen()));
-    });
-    const pool = inTree.length > 0 ? inTree : legal;
-    const pick = pool[Math.floor(Math.random() * pool.length)];
-    const copy = new Chess(c.fen());
-    copy.move(pick);
-    const newFen = copy.fen();
-    setChess(new Chess(newFen));
-    setFen(newFen);
-    setHistory(prev => [...prev, pick.san]);
+  function stopDrill() {
+    setMode('build');
+    reset();
   }
 
-  async function onDrillDrop(from: string, to: string): Promise<boolean> {
-    // Only player's turn
-    const isPlayerTurn = (chess.turn() === 'w') === (color === 'white');
-    if (!isPlayerTurn) return false;
-
-    // Capture prep BEFORE making the move
-    const currentFenNorm = normFen(fen);
-    const prep = prepMap.get(currentFenNorm);
-    const preFen = fen; // save for potential revert
-
+  function onDrillMove(from: string, to: string): boolean {
+    if (!playerTurn) return false;
+    const expected = prep.get(positionKey(fen));
     const c = new Chess(fen);
-    let moved;
-    try { moved = c.move({ from, to, promotion: 'q' }); }
-    catch { return false; }
-    if (!moved) return false;
-
-    const playedUci = moved.from + moved.to + (moved.promotion ?? '');
-    setDrillScore(prev => ({ ...prev, total: prev.total + 1 }));
-
-    if (prep && prep.move === playedUci) {
-      // Correct
-      const newFen = c.fen();
-      setDrillResult('correct');
-      setDrillScore(prev => ({ ...prev, correct: prev.correct + 1 }));
-      setHistory(prev => [...prev, moved.san]);
-      setChess(new Chess(newFen));
-      setFen(newFen);
-      setTimeout(() => {
-        setDrillResult(null);
-        const next = new Chess(newFen);
-        if (!next.isGameOver()) playOpponentMove(next);
-      }, 700);
-    } else {
-      // Wrong — show correct answer and REVERT to pre-move position
-      setDrillResult('wrong');
-      setDrillExpected(prep?.san ?? null);
-      setDrillPreFen(preFen);
-      // Revert board
-      setChess(new Chess(preFen));
-      setFen(preFen);
+    let m;
+    try { m = c.move({ from, to, promotion: 'q' }); } catch { return false; }
+    const uci = m.from + m.to + (m.promotion ?? '');
+    if (expected && expected.move === uci) {
+      const after = c.fen();
+      setPath((p) => [...p, { fen: after, san: m.san, from: m.from, to: m.to }]);
+      setDrill((d) => ({ result: 'correct', expected: null, correct: d.correct + 1, total: d.total + 1 }));
+      opponentTimer.current = setTimeout(() => {
+        setDrill((d) => ({ ...d, result: null }));
+        if (!new Chess(after).isGameOver()) opponentReply(after);
+      }, 600);
+      return true;
     }
-
-    return true;
+    setDrill((d) => ({ result: 'wrong', expected: expected?.san ?? null, correct: d.correct, total: d.total + 1 }));
+    return false; // piece snaps back
   }
 
-  // ---------------------------------------------------------------------------
-  // Import
-  // ---------------------------------------------------------------------------
-  async function handleImport() {
+  // ── Import ──────────────────────────────────────────────────────────────
+  async function scanGames() {
     setImporting(true);
     try { setCandidates(await importFromGames(color)); }
-    catch (e) { console.error('Import failed', e); }
+    catch { toast('Couldn’t scan your saved games', 'error'); }
     finally { setImporting(false); }
   }
 
   async function addCandidate(c: ImportCandidate) {
-    try {
-      const saved = await addRepertoireMove({ fen: c.fen, move: c.move, san: c.san, color, isPlayerMove: true, notes: '' });
-      setMoves(prev => {
-        const filtered = prev.filter(m => !(normFen(m.fen) === normFen(saved.fen) && m.move === saved.move));
-        return [...filtered, saved];
-      });
-      setCandidates(prev => prev.filter(x => !(x.fen === c.fen && x.move === c.move)));
-    } catch (e) { console.error('Failed to add candidate', e); }
+    setCandidates((prev) => prev?.filter((x) => !(x.fen === c.fen && x.move === c.move)) ?? null);
+    try { upsert(await addRepertoireMove({ fen: c.fen, move: c.move, san: c.san, color, isPlayerMove: true, notes: '' })); }
+    catch { toast(`Couldn’t add ${c.san}`, 'error'); }
   }
 
-  // ---------------------------------------------------------------------------
-  // Render
-  // ---------------------------------------------------------------------------
-  const dropHandler = mode === 'drill' ? onDrillDrop : onBuildDrop;
+  // ── Render ──────────────────────────────────────────────────────────────
+  const nav = useMemo(() => ({
+    first: () => setPath([]), prev: back, next: forward, last: toEnd,
+    canPrev: path.length > 0, canNext: (byPos.get(positionKey(fen))?.length ?? 0) > 0,
+  }), [back, forward, toEnd, path.length, byPos, fen]);
 
-  return (
-    <div className="flex flex-col h-full bg-[#111] text-white overflow-hidden">
+  const you = { name: 'You', active: playerTurn };
+  const them = { name: 'Opponent', active: !playerTurn };
+  const lines = live.fen === fen ? live.lines : [];
+  const openingHere = opening && opening.fen === fen && fen !== START_FEN ? opening : null;
+  const pct = drill.total ? Math.round((drill.correct / drill.total) * 100) : null;
 
-      {/* ── Header ── */}
-      <div className="flex items-center justify-between px-5 py-3 border-b border-white/10 shrink-0">
-        <button onClick={onBack} className="text-sm text-white/40 hover:text-white transition-colors">
-          ← Back
-        </button>
-        <h2 className="text-sm font-semibold tracking-wide text-white/80">Opening Repertoire</h2>
-        <div className="w-20" /> {/* spacer */}
-      </div>
+  const board = (
+    <BoardArea
+      fen={fen}
+      orientation={color}
+      lastMove={last ? { from: last.from, to: last.to } : null}
+      onMove={mode === 'drill' ? onDrillMove : onBuildMove}
+      animate
+      evalCp={live.stable}
+      showEval={mode === 'build'}
+      top={them}
+      bottom={you}
+      nav={mode === 'build' ? nav : undefined}
+      interactive={mode === 'build' || playerTurn}
+      footer={openingHere ? <span><span className="font-mono text-fg-3">{openingHere.eco}</span> {openingHere.name}</span> : null}
+    />
+  );
 
-      {/* ── White / Black tabs ── */}
-      <div className="flex border-b border-white/10 shrink-0">
-        {(['white', 'black'] as const).map(c => (
-          <button
-            key={c}
-            onClick={() => { setColor(c); setMode('build'); }}
-            className={`flex-1 py-2.5 text-xs font-semibold tracking-wide uppercase transition-colors ${
-              color === c
-                ? 'text-white border-b-2 border-white -mb-px'
-                : 'text-white/30 hover:text-white/60'
-            }`}
-          >
-            {c}
-          </button>
-        ))}
-      </div>
+  const panel = (
+    <div className="flex h-full min-h-0 flex-col">
+      <PanelHeader
+        title="Repertoire"
+        actions={
+          mode === 'build' ? (
+            <button type="button" className="btn btn-primary btn-sm mr-1" onClick={startDrill} disabled={!prep.size}>
+              <Dumbbell size={14} /> Drill
+            </button>
+          ) : (
+            <button type="button" className="btn btn-secondary btn-sm mr-1" onClick={stopDrill}>
+              <Hammer size={14} /> Build
+            </button>
+          )
+        }
+      />
+      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3 md:overflow-hidden">
+        <div className="segmented">
+          {(['white', 'black'] as const).map((c) => (
+            <button key={c} type="button" aria-pressed={color === c} onClick={() => { setColor(c); setMode('build'); reset(); }}>
+              {c === 'white' ? 'White repertoire' : 'Black repertoire'}
+            </button>
+          ))}
+        </div>
 
-      {/* ── Body ── */}
-      <div className="flex flex-col md:flex-row flex-1 overflow-hidden">
+        {mode === 'build' ? (
+          <>
+            <EngineLines lines={lines} isWhiteToMove={whiteToMove(fen)} depth={live.fen === fen ? live.depth : null}
+              searching={live.searching} error={live.error} rows={2} />
+            <TablebaseCard fen={fen} />
+            {prepHere ? (
+              <p className="card px-3 py-2 text-[12.5px] text-fg-1">
+                Your move here: <span className="font-mono font-semibold text-fg-0">{prepHere.san}</span>
+              </p>
+            ) : playerTurn && path.length > 0 ? (
+              <p className="px-1 text-[12px] text-fg-3">No prep here yet. Play your move on the board to add it.</p>
+            ) : null}
 
-        {/* Board column — full width on mobile (stacks above tree), side column on desktop */}
-        <div className="shrink-0 flex flex-col items-center gap-3 p-3 md:p-6 md:flex-[6] border-b md:border-b-0 md:border-r border-white/10">
-          <div className="w-full max-w-[340px] md:max-w-[620px] aspect-square">
-            <Chessboard
-              options={{
-                position: fen,
-                boardOrientation: color,
-                onPieceDrop: ({ sourceSquare, targetSquare }: { sourceSquare: string; targetSquare: string | null; [k: string]: unknown }) => {
-                  if (!targetSquare) return false;
-                  void dropHandler(sourceSquare, targetSquare);
-                  return true;
-                },
-                darkSquareStyle:  { backgroundColor: '#769656' },
-                lightSquareStyle: { backgroundColor: '#eeeed2' },
-                darkSquareNotationStyle:  { color: '#eeeed2', fontWeight: '700', fontSize: '11px' },
-                lightSquareNotationStyle: { color: '#769656', fontWeight: '700', fontSize: '11px' },
-                boardStyle: { borderRadius: '4px' },
-                allowDragging: true,
-                animationDurationInMs: 150,
-              }}
-            />
-          </div>
-
-          {/* Feedback */}
-          {mode === 'drill' && drillResult && (
-            <div className={`w-full max-w-[340px] md:max-w-[620px] text-center text-sm font-semibold py-2.5 rounded ${
-              drillResult === 'correct'
-                ? 'bg-green-600/20 text-green-400'
-                : 'bg-red-600/20 text-red-400'
-            }`}>
-              {drillResult === 'correct'
-                ? '✓ Correct!'
-                : drillExpected
-                  ? `✗ Wrong — prep is ${drillExpected}`
-                  : '✗ No prep saved here'}
+            <div className="card flex min-h-[180px] flex-1 flex-col overflow-hidden md:min-h-0">
+              <div className="flex h-9 shrink-0 items-center justify-between border-b border-line px-3">
+                <span className="text-[12px] font-semibold text-fg-1">Prep tree</span>
+                <span className="tnum text-[11px] text-fg-3">{moves.length} moves</span>
+              </div>
+              <div className="min-h-0 flex-1 overflow-y-auto px-2 py-1.5">
+                {!loaded ? (
+                  <p className="py-8 text-center text-[13px] text-fg-3">Loading…</p>
+                ) : tree.length ? (
+                  tree.map((n, i) => (
+                    <Line key={i} start={n} activeKey={positionKey(fen)} names={names} onGo={goTo} onDelete={remove} />
+                  ))
+                ) : (
+                  <p className="px-6 py-8 text-center text-[13px] leading-relaxed text-fg-3">
+                    Play moves on the board to build your {color} repertoire — both your moves and the replies you expect.
+                  </p>
+                )}
+              </div>
             </div>
-          )}
 
-          {/* Build mode: show prep at current position */}
-          {mode === 'build' && prepAtCurrent && (
-            <div className="w-full max-w-[340px] md:max-w-[620px] text-center text-xs text-[#5c8fff]/80 bg-[#5c8fff]/10 rounded py-1.5">
-              Prep here: <span className="font-bold text-[#5c8fff]">{prepAtCurrent.san}</span>
+            <div className="card shrink-0 p-2">
+              {candidates === null ? (
+                <button type="button" className="btn btn-ghost btn-sm w-full" onClick={scanGames} disabled={importing}>
+                  <Download size={14} /> {importing ? 'Scanning saved games…' : 'Suggest moves from saved games'}
+                </button>
+              ) : candidates.length === 0 ? (
+                <p className="px-2 py-1.5 text-[12px] text-fg-3">Nothing new in your saved games.</p>
+              ) : (
+                <div className="flex max-h-40 flex-col overflow-y-auto">
+                  {candidates.map((c, i) => (
+                    <div key={i} className="flex items-center justify-between rounded px-2 py-1 hover:bg-bg-3">
+                      <span className="font-mono text-[12.5px] text-fg-0">{c.san} <span className="text-fg-3">×{c.count}</span></span>
+                      <button type="button" className="btn btn-ghost btn-sm !h-7" onClick={() => addCandidate(c)}>Add</button>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
-          )}
+          </>
+        ) : (
+          <>
+            <div className="card grid grid-cols-2 divide-x divide-[var(--line)]">
+              <div className="px-4 py-3">
+                <p className="label">Score</p>
+                <p className="tnum mt-1 text-[26px] font-semibold leading-none text-fg-0">{drill.correct}<span className="text-fg-3">/{drill.total}</span></p>
+              </div>
+              <div className="px-4 py-3">
+                <p className="label">Accuracy</p>
+                <p className="tnum mt-1 text-[26px] font-semibold leading-none text-fg-0">{pct == null ? '—' : `${pct}%`}</p>
+              </div>
+            </div>
 
-          {/* Move history */}
-          {history.length > 0 && (
-            <p className="text-xs text-white/30 text-center max-w-[340px] md:max-w-[620px] leading-relaxed">
-              {history.map((san, i) => {
-                const isWhiteMove = i % 2 === 0;
-                const moveNum = Math.floor(i / 2) + 1;
-                return (isWhiteMove ? `${moveNum}. ` : '') + san + ' ';
-              }).join('')}
+            {drill.result === 'correct' && (
+              <p key={`c${drill.total}`} className="card fade-up flex items-center gap-2 px-3 py-2.5 text-[13px] text-fg-0" style={{ boxShadow: 'inset 3px 0 0 var(--pos)' }}>
+                <Check size={16} className="text-pos" /> Correct
+              </p>
+            )}
+            {drill.result === 'wrong' && (
+              <p key={`w${drill.total}`} className="card fade-up flex items-center gap-2 px-3 py-2.5 text-[13px] text-fg-0" style={{ boxShadow: 'inset 3px 0 0 var(--neg)' }}>
+                <X size={16} className="text-neg" />
+                {drill.expected ? <>Not your prep. You play <span className="font-mono font-semibold">{drill.expected}</span> here.</> : 'You have no prep for this position yet.'}
+              </p>
+            )}
+            {!drill.result && (
+              <p className="px-1 text-[12.5px] text-fg-2">
+                {playerTurn ? 'Your move — play your prepared reply.' : 'Opponent to move…'}
+              </p>
+            )}
+
+            <button type="button" className="btn btn-secondary w-full" onClick={startDrill}>
+              <RotateCcw size={14} /> Restart from move 1
+            </button>
+            <p className="px-1 text-[12px] leading-relaxed text-fg-3">
+              The opponent plays the replies you saved, or a random move when you saved none. The engine and your tree stay hidden until you go back to Build.
             </p>
-          )}
-
-          {/* Controls */}
-          <div className="flex gap-2 w-full max-w-[340px] md:max-w-[620px]">
-            <button
-              onClick={resetBoard}
-              className="flex-1 py-2.5 rounded bg-white/8 hover:bg-white/15 text-sm text-white/60 transition-colors"
-            >
-              Reset
-            </button>
-            {mode === 'build' ? (
-              <button
-                onClick={startDrill}
-                disabled={moves.length === 0}
-                className="flex-1 py-2.5 rounded bg-[#5c8fff]/80 hover:bg-[#5c8fff] text-sm font-semibold text-white transition-colors flex items-center justify-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                <Dumbbell size={14} /> Drill
-              </button>
-            ) : (
-              <>
-                <button
-                  onClick={() => { setMode('build'); resetBoard(); }}
-                  className="flex-1 py-2.5 rounded bg-white/8 hover:bg-white/15 text-sm text-white/60 transition-colors flex items-center justify-center gap-1.5"
-                >
-                  <BookOpen size={14} /> Build
-                </button>
-                <span className="flex items-center text-sm text-white/40 shrink-0 font-mono">
-                  {drillScore.correct}/{drillScore.total}
-                </span>
-              </>
-            )}
-          </div>
-        </div>
-
-        {/* Right column: engine + opening + tree — fills remaining space on mobile */}
-        <div className="flex flex-col flex-1 md:flex-[3] overflow-hidden min-w-0">
-
-          {/* Engine lines (build mode only) */}
-          {mode === 'build' && (
-            <div className="border-b border-white/5 shrink-0">
-              <div className="flex items-center justify-end px-3 pt-2">
-                <button
-                  onClick={() => setLineCount(n => n === 1 ? 3 : 1)}
-                  title={lineCount === 1 ? 'Show 3 lines' : 'Show 1 line'}
-                  className="text-white/20 hover:text-white/60 transition-colors flex items-center gap-1 text-[10px]"
-                >
-                  <Settings size={11} />
-                  <span className="font-mono">{lineCount}</span>
-                </button>
-              </div>
-              <div className="px-3 pb-2">
-                <EngineLines
-                  lines={deepLines.slice(0, lineCount)}
-                  isWhiteToMove={chess.turn() === 'w'}
-                  depth={deepDepth}
-                  searching={live.searching}
-                />
-              </div>
-            </div>
-          )}
-
-          {/* Tablebase result */}
-          {tablebase && mode === 'build' && (() => {
-            const { category, dtm, dtz } = tablebase;
-            const label: Record<string, string> = {
-              win: 'Win', loss: 'Loss', draw: 'Draw',
-              'cursed-win': 'Cursed Win', 'blessed-loss': 'Blessed Loss',
-            };
-            const colorClass: Record<string, string> = {
-              win: 'text-emerald-400', loss: 'text-red-400', draw: 'text-white/40',
-              'cursed-win': 'text-yellow-400', 'blessed-loss': 'text-yellow-400',
-            };
-            const movesNum = dtm != null ? Math.ceil(Math.abs(dtm) / 2) : null;
-            const suffix = movesNum != null
-              ? ` in ${movesNum} move${movesNum !== 1 ? 's' : ''}`
-              : dtz != null ? ` (dtz ${Math.abs(dtz)})` : '';
-            return (
-              <div className="px-4 py-2 border-b border-white/5 shrink-0 flex items-center gap-2">
-                <span className="text-[10px] font-mono font-semibold uppercase tracking-widest text-white/20">TB</span>
-                <span className={`text-xs font-semibold ${colorClass[category] ?? 'text-white/40'}`}>
-                  {label[category] ?? category}{suffix}
-                </span>
-              </div>
-            );
-          })()}
-
-          {/* Opening name */}
-          {opening && (
-            <div className="px-4 py-2 border-b border-white/5 shrink-0">
-              <p className="text-xs text-white/50 truncate">
-                <span className="text-white/25 font-mono mr-1.5">{opening.eco}</span>
-                {opening.name}
-              </p>
-            </div>
-          )}
-
-          {/* Tree header */}
-          <div className="px-4 py-2 border-b border-white/5 shrink-0">
-            <span className="text-[10px] text-white/25 uppercase tracking-widest">
-              {color === 'white' ? 'White' : 'Black'} repertoire · {moves.length} moves
-            </span>
-          </div>
-
-          {/* Tree */}
-          <div className="flex-1 overflow-y-auto px-3 py-2">
-            {tree.length === 0 ? (
-              <p className="text-xs text-white/25 text-center py-8 leading-relaxed">
-                Play your moves on the board<br />to build your prep tree
-              </p>
-            ) : (
-              <TreeView
-                nodes={tree}
-                onNavigate={navigateTo}
-                activeFen={fen}
-                onDelete={handleDelete}
-                playerColor={color}
-                openingCache={openingCache}
-              />
-            )}
-          </div>
-
-          {/* Import */}
-          <div className="border-t border-white/10 px-4 py-3 shrink-0">
-            <button
-              onClick={handleImport}
-              disabled={importing}
-              className="flex items-center gap-1.5 text-xs text-white/35 hover:text-white/70 transition-colors disabled:opacity-40"
-            >
-              <Download size={12} />
-              {importing ? 'Scanning…' : 'Import from saved games'}
-            </button>
-            {candidates.length > 0 && (
-              <div className="mt-2 space-y-1 max-h-36 overflow-y-auto">
-                {candidates.map((c, i) => (
-                  <div key={i} className="flex items-center justify-between text-xs">
-                    <span className="font-mono text-white/60">
-                      {c.san}
-                      <span className="text-white/25 ml-1">×{c.count}</span>
-                    </span>
-                    <button onClick={() => addCandidate(c)} className="text-[#5c8fff] hover:underline ml-2">
-                      Add
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
+          </>
+        )}
       </div>
     </div>
   );
+
+  return <Workspace board={board} panel={panel} />;
 }

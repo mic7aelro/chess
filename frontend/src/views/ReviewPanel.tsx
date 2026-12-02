@@ -7,6 +7,7 @@ import { ArrowRight, Download, FilePlus2, Save, Sparkles } from 'lucide-react';
 import { selectDisplay, useReview } from '@/store/review';
 import { useLive } from '@/store/live';
 import { EngineLines } from '@/components/EngineLines';
+import { PanelHeader } from '@/components/PanelHeader';
 import { EvalGraph } from '@/components/EvalGraph';
 import { MoveList } from '@/components/MoveList';
 import { ReviewSummary } from '@/components/ReviewSummary';
@@ -14,8 +15,8 @@ import { SaveDialog } from '@/components/SaveDialog';
 import { CLASSIFICATION_COLOR, ClassificationIcon } from '@/components/ClassificationIcon';
 import { useToast } from '@/components/Toast';
 import { getRepertoire } from '@/lib/library';
-import { fetchTablebase, type TablebaseResult } from '@/lib/api';
-import { BAD, CLASSIFICATION_LABEL, START_FEN, buildPgn, formatEval, pieceCount, positionKey, whiteToMove } from '@/lib/chess';
+import { TablebaseCard } from '@/components/TablebaseCard';
+import { BAD, CLASSIFICATION_LABEL, START_FEN, buildPgn, formatEval, positionKey, whiteToMove } from '@/lib/chess';
 import type { AnalysisResult, Classification, MoveEval } from '@/types';
 
 export function ReviewPanel() {
@@ -72,7 +73,7 @@ export function ReviewPanel() {
           </button>
         )}
 
-        <Tablebase fen={display.fen} />
+        <TablebaseCard fen={display.fen} />
 
         <div className="card flex min-h-[160px] flex-1 flex-col overflow-hidden md:min-h-0">
           <div className="min-h-0 flex-1 overflow-y-auto">
@@ -100,15 +101,6 @@ export function ReviewPanel() {
           onSaved={(id) => { useReview.getState().setReviewId(id); setSaving(false); toast('Saved to your library', 'success'); }}
         />
       )}
-    </div>
-  );
-}
-
-export function PanelHeader({ title, actions }: { title: React.ReactNode; actions?: React.ReactNode }) {
-  return (
-    <div className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-line pl-4 pr-2">
-      <h1 className="min-w-0 truncate text-[14px] font-semibold text-fg-0">{title}</h1>
-      <div className="flex shrink-0 items-center">{actions}</div>
     </div>
   );
 }
@@ -312,32 +304,6 @@ function useRepertoirePrep(enabled: boolean) {
     return () => { cancelled = true; };
   }, [enabled]);
   return prep;
-}
-
-function Tablebase({ fen }: { fen: string }) {
-  const [tb, setTb] = useState<{ fen: string; data: TablebaseResult } | null>(null);
-  const few = pieceCount(fen) <= 7;
-  useEffect(() => {
-    if (!few) return;
-    const controller = new AbortController();
-    const t = setTimeout(() => {
-      fetchTablebase(fen, controller.signal).then((data) => { if (data) setTb({ fen, data }); }).catch(() => {});
-    }, 150);
-    return () => { clearTimeout(t); controller.abort(); };
-  }, [fen, few]);
-  if (!few || !tb || tb.fen !== fen) return null;
-  const { category, dtm, dtz } = tb.data;
-  const label: Record<string, string> = { win: 'Win', loss: 'Loss', draw: 'Draw', 'cursed-win': 'Cursed win', 'blessed-loss': 'Blessed loss' };
-  const n = dtm != null ? Math.ceil(Math.abs(dtm) / 2) : null;
-  const suffix = n != null ? ` in ${n} move${n === 1 ? '' : 's'}` : dtz != null ? ` · DTZ ${Math.abs(dtz)}` : '';
-  const tone = category === 'win' ? 'text-pos' : category === 'loss' ? 'text-neg' : 'text-fg-1';
-  return (
-    <div className="card flex items-center gap-2 px-3 py-2 text-[12.5px]">
-      <span className="label">Tablebase</span>
-      <span className={`font-semibold ${tone}`}>{label[category] ?? category}{suffix}</span>
-      <span className="text-fg-3">for the side to move</span>
-    </div>
-  );
 }
 
 function exportJson(result: AnalysisResult, pgn: string) {

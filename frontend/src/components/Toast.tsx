@@ -1,12 +1,12 @@
 'use client';
 
-import { useState, useCallback, useEffect, useRef } from 'react';
-import { X } from 'lucide-react';
+import { createContext, useCallback, useContext, useState } from 'react';
+import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 
 export type ToastType = 'info' | 'error' | 'success';
 
 interface Toast {
-  id: string;
+  id: number;
   message: string;
   type: ToastType;
 }
@@ -15,76 +15,54 @@ interface ToastContextValue {
   toast: (message: string, type?: ToastType) => void;
 }
 
-import { createContext, useContext } from 'react';
-
 const ToastContext = createContext<ToastContextValue>({ toast: () => {} });
 
 export function useToast() {
   return useContext(ToastContext);
 }
 
-let _uid = 0;
+let uid = 0;
+
+const ICON = {
+  success: <CheckCircle2 size={16} className="text-pos" />,
+  error: <AlertCircle size={16} className="text-neg" />,
+  info: <Info size={16} className="text-fg-2" />,
+} satisfies Record<ToastType, React.ReactNode>;
 
 export function ToastProvider({ children }: { children: React.ReactNode }) {
   const [toasts, setToasts] = useState<Toast[]>([]);
 
-  const dismiss = useCallback((id: string) => {
-    setToasts(prev => prev.filter(t => t.id !== id));
+  const dismiss = useCallback((id: number) => {
+    setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
   const toast = useCallback((message: string, type: ToastType = 'info') => {
-    const id = String(++_uid);
-    setToasts(prev => [...prev, { id, message, type }]);
-    setTimeout(() => dismiss(id), 4000);
+    const id = ++uid;
+    setToasts((prev) => [...prev.slice(-2), { id, message, type }]);
+    setTimeout(() => dismiss(id), type === 'error' ? 6000 : 3500);
   }, [dismiss]);
 
   return (
     <ToastContext.Provider value={{ toast }}>
       {children}
-      <div className="fixed bottom-20 md:bottom-5 right-4 z-50 flex flex-col gap-2 items-end pointer-events-none">
-        {toasts.map(t => (
-          <ToastItem key={t.id} toast={t} onDismiss={dismiss} />
+      <div
+        aria-live="polite"
+        className="pointer-events-none fixed bottom-20 right-4 z-50 flex flex-col items-end gap-2 max-md:left-4 md:bottom-5"
+      >
+        {toasts.map((t) => (
+          <div
+            key={t.id}
+            role={t.type === 'error' ? 'alert' : 'status'}
+            className="fade-up pointer-events-auto flex w-full max-w-sm items-center gap-2.5 rounded-[var(--r-md)] border border-line-strong bg-bg-2 py-2.5 pl-3 pr-1.5 text-[13px] text-fg-0 shadow-[var(--shadow-pop)]"
+          >
+            <span className="shrink-0">{ICON[t.type]}</span>
+            <span className="min-w-0 flex-1">{t.message}</span>
+            <button type="button" onClick={() => dismiss(t.id)} className="icon-btn !h-7 !w-7 shrink-0" aria-label="Dismiss">
+              <X size={14} />
+            </button>
+          </div>
         ))}
       </div>
     </ToastContext.Provider>
-  );
-}
-
-function ToastItem({ toast: t, onDismiss }: { toast: Toast; onDismiss: (id: string) => void }) {
-  const ref = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const el = ref.current;
-    if (!el) return;
-    el.style.opacity = '0';
-    el.style.transform = 'translateX(12px)';
-    requestAnimationFrame(() => {
-      el.style.transition = `opacity var(--dur) var(--ease-out), transform var(--dur) var(--ease-out)`;
-      el.style.opacity = '1';
-      el.style.transform = 'translateX(0)';
-    });
-  }, []);
-
-  const borderColor = t.type === 'error' ? '#ca3431' : t.type === 'success' ? '#6fbc5b' : 'var(--line-strong)';
-
-  return (
-    <div
-      ref={ref}
-      className="pointer-events-auto flex items-center gap-3 px-4 py-3 rounded-lg text-sm max-w-sm shadow-lg"
-      style={{
-        backgroundColor: 'var(--bg-2)',
-        border: `1px solid ${borderColor}`,
-        boxShadow: 'var(--shadow-1)',
-        color: 'var(--fg-0)',
-      }}
-    >
-      <span className="flex-1">{t.message}</span>
-      <button
-        onClick={() => onDismiss(t.id)}
-        className="shrink-0 text-zinc-500 hover:text-zinc-200 transition-colors cursor-pointer"
-      >
-        <X size={14} strokeWidth={1.5} />
-      </button>
-    </div>
   );
 }
