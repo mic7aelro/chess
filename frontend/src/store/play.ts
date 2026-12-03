@@ -2,6 +2,8 @@
 
 import { create } from 'zustand';
 import { fetchBestMove } from '@/lib/api';
+import { bestMove } from '@/lib/engine/live';
+import { canRunLocally, engineFlavor } from '@/store/engine';
 import { START_FEN, buildPgn, gameOverReason, tryMove } from '@/lib/chess';
 import type { Frame } from './review';
 
@@ -52,7 +54,11 @@ export const usePlay = create<PlayState>((set, get) => {
     set({ thinking: true, error: null });
     try {
       const fen = fenAt(frames, frames.length - 1);
-      const data = await fetchBestMove(fen, LEVELS[level].skill, controller.signal);
+      const skill = LEVELS[level].skill;
+      const data = canRunLocally()
+        ? await bestMove(fen, skill, engineFlavor(), controller.signal)
+          .catch((e) => { if (controller.signal.aborted) throw e; return fetchBestMove(fen, skill, controller.signal); })
+        : await fetchBestMove(fen, skill, controller.signal);
       if (controller.signal.aborted || !data.from_sq || !data.to_sq) return;
       await new Promise((r) => setTimeout(r, 250)); // let the player's move land first
       if (controller.signal.aborted) return;

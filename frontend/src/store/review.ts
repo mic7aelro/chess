@@ -3,7 +3,10 @@
 import { create } from 'zustand';
 import { Chess } from 'chess.js';
 import type { AnalysisResult, MoveEval } from '@/types';
-import { streamReview, type ReviewProgress } from '@/lib/api';
+import { streamReview } from '@/lib/api';
+import { reviewGame, type ReviewProgress } from '@/lib/engine/review';
+import { EngineError } from '@/lib/engine/uci';
+import { canRunLocally, engineFlavor } from '@/store/engine';
 import { updateReviewAnalysis } from '@/lib/library';
 import { START_FEN, sanToMove, tryMove } from '@/lib/chess';
 
@@ -184,10 +187,14 @@ export const useReview = create<ReviewState>((set, get) => ({
     reviewAbort = controller;
     set({ running: true, progress: null, error: null, pgn, view: 'review' });
     try {
-      const result = await streamReview(pgn, {
-        signal: controller.signal,
-        onProgress: (progress) => set({ progress }),
-      });
+      const opts = { signal: controller.signal, onProgress: (progress: ReviewProgress) => set({ progress }) };
+      // Stockfish on this device; the server only if the engine can't load here.
+      const result = canRunLocally()
+        ? await reviewGame(pgn, { ...opts, flavor: engineFlavor() }).catch((e) => {
+          if (e instanceof EngineError && !controller.signal.aborted) return streamReview(pgn, opts);
+          throw e;
+        })
+        : await streamReview(pgn, opts);
       if (controller.signal.aborted) return;
       const reviewId = get().reviewId;
       get().load(result, { pgn, reviewId });

@@ -64,4 +64,6 @@ export interface AnalysisResult {
   black: PlayerStats;
   depth?: number;
   duration_ms?: number;
+  /** Which engine produced the review, e.g. "Stockfish 19 Lite" (in-browser reviews). */
+  engine?: string;
 }

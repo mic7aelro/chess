@@ -313,6 +313,12 @@ def get_opening(fen: str) -> dict:
     return info or {}
 
 
+def book_lookup(fen: str) -> dict:
+    """{'in_theory': bool, 'name'?, 'eco'?} — used by the in-browser review for book moves."""
+    in_theory, info = _fetch_opening(fen)
+    return {"in_theory": in_theory, **(info or {})}
+
+
 # ---------------------------------------------------------------------------
 # Game review
 # ---------------------------------------------------------------------------
@@ -404,6 +410,7 @@ async def analyse_game(pgn_text: str, on_progress: ProgressFn | None = None) -> 
         after = boards[i + 1]
         ply = i + 1
         lines = infos[i] or []
+        reply = (infos[i + 1] or [{}])[0].get("pv") if i + 1 < len(infos) else None
 
         score_before = scores[i]
         score_after = -scores[i + 1]             # mover's POV
@@ -417,7 +424,7 @@ async def analyse_game(pgn_text: str, on_progress: ProgressFn | None = None) -> 
                 score_before,
                 score_after,
                 is_top_move=best_move == move,
-                sacrifice_cp=cls.sacrificed_material(before, move),
+                sacrifice_cp=cls.sacrifice_value(before, move, reply),
                 second_best=second,
             )
         book_info = opening_by_ply.get(after.ply(), {})
@@ -448,9 +455,13 @@ async def analyse_game(pgn_text: str, on_progress: ProgressFn | None = None) -> 
         m["ply"] += first_ply - 1
     acc = cls.game_accuracy(evals_white, [(m["ply"], not m["is_book"]) for m in out_moves])
 
-    def side(pct: float | None) -> dict:
+    def acpl(white: bool) -> float | None:
+        losses = [m["cp_loss"] for m in out_moves if not m["is_book"] and (m["ply"] % 2 == 1) == white]
+        return sum(losses) / len(losses) if losses else None
+
+    def side(pct: float | None, white: bool) -> dict:
         pct = 100.0 if pct is None else pct
-        return {"accuracy": round(pct, 1), "elo": cls.elo_from_accuracy(pct)}
+        return {"accuracy": round(pct, 1), "elo": cls.elo_from_acpl(acpl(white))}
 
     return {
         "headers": dict(game.headers),
@@ -458,8 +469,8 @@ async def analyse_game(pgn_text: str, on_progress: ProgressFn | None = None) -> 
         "initial_lines": [],
         "moves": out_moves,
         "opening": last_opening,
-        "white": side(acc["white"]),
-        "black": side(acc["black"]),
+        "white": side(acc["white"], True),
+        "black": side(acc["black"], False),
         "depth": ANALYSIS_DEPTH,
     }
 

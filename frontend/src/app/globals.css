@@ -152,6 +152,11 @@ body {
   border: 1px solid var(--line);
   border-radius: var(--r-md);
 }
+/* A card that carries a status colour: set --tone. A faint wash, never a side stripe. */
+.card-tone {
+  background: color-mix(in srgb, var(--tone) 7%, var(--bg-2));
+  border-color: color-mix(in srgb, var(--tone) 30%, var(--line));
+}
 
 .label {
   font-size: 11px;

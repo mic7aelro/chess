@@ -17,7 +17,7 @@ For the move played from position *i*:
 | `second_best` | second MultiPV line in position *i* (None if only one legal move) |
 | `is_top_move` | played move == engine's first line |
 | `cp_loss` | `score_rank(before) − score_rank(after)`, clamped to [0, 1000] |
-| `sacrifice_cp` | net material offered by the move (below) |
+| `sacrifice_cp` | material genuinely given up by the move (`sacrifice_value`, below) |
 
 Scores are centipawns; mate in *n* is encoded `10000 + n`, mated in *n* `−10000 − n`. `score_rank()` reorders that encoding so a shorter mate always ranks higher before anything is subtracted.
 
@@ -28,13 +28,15 @@ win_prob = 1 / (1 + 10^(−cp / 400))        # mates → 1.0 / 0.0
 expected_loss = max(0, win_prob(score_before) − win_prob(score_after))
 ```
 
-### Sacrifice detection (`sacrificed_material`)
+### Sacrifice detection (`sacrifice_value`)
 
-After the move, every one of the mover's pieces (not pawns, not the king) is checked with a **static exchange evaluation**: the opponent captures with its least valuable legal attacker, each side may stop whenever continuing loses material. The biggest amount the opponent can win, minus anything the move itself captured, is `sacrifice_cp`. Checkmating moves are never sacrifices.
+Two steps, both in `classify.py` / `classify.ts` (kept in step, with mirrored tests):
 
-This is what keeps a retreat like 22.Nd2 (attacked only by a queen, defended by a queen) from counting: Black capturing loses the queen, so SEE is 0.
-
----
+1. **Offered material (`sacrificed_material`).** After the move, each of the mover's pieces (not pawns, not the king) gets a **static exchange evaluation**: the opponent captures with its least valuable legal attacker and either side may stop when continuing loses material. The most the opponent can win, minus what the move itself captured, is what's offered. A piece that was already hanging just as badly *before* the move doesn't count: that is ignoring a threat, not a sacrifice. Checkmating moves are never sacrifices. This keeps 22.Nd2 (attacked only by a queen, defended by a queen) at 0, and 48...Kxf5 in WC 2026 game 3 (a rook that was lost anyway) at 0.
+2. **Confirmed against the engine's reply line.** SEE can't see counter-threats or regained material, so the opponent's best line (the PV from the search of the position after the move) is followed for up to 8 plies and judged at its last quiet position:
+   - still down ≥ 200 cp → that's the sacrifice (WC 2026 game 6, 13...Rxf3: an exchange sac);
+   - the opponent took material and the mover is level again by the end → a tactic, not a sacrifice (game 1, 27.Nxf5+);
+   - the offer was declined → still a sacrifice, unless the move simply threatens equal material back (game 6, 18.Nc5 uncovered an attack on White's queen but hit Black's queen, so it's an exchange offer). A checking offer stands, since the check forces the reply.
 
 ## Cascade (first match wins)
 
@@ -42,7 +44,7 @@ This is what keeps a retreat like 22.Nd2 (attacked only by a queen, defended by 
 |---|---|---|
 | — | **Book** | Position is in the Lichess explorer (Masters, then rated Lichess DB), first 20 plies, until the game leaves theory. Excluded from accuracy. |
 | 1 | **Miss** | `expected_loss ≥ 0.20`, `win_prob(before) ≥ 0.85`, `win_prob(after) < 0.75` — had it, let it go. |
-| 2 | **Brilliant** | `sacrifice_cp ≥ 200` **and** the move is the engine's top move or within 30 cp of it **and** `expected_loss < 0.02` **and** `win_prob(after) ≥ 0.45` **and** the position was not already decided (`score_before < +500`) unless the sacrifice starts a forced mate. |
+| 2 | **Brilliant** | `sacrifice_cp ≥ 200` **and** the move is the engine's top move or within 30 cp of it **and** `expected_loss < 0.02` (0 for the engine's own top move: the before/after searches are separate, so the top move can look a few cp worse than itself) **and** `win_prob(after) ≥ 0.45` **and** the position was not already decided (`score_before < +500`) unless the sacrifice starts a forced mate. |
 | 3 | **Great** | Top move (or within 15 cp), the gap to the second-best line is > 25% win probability, and the position is contested (`0.12 < win_prob(before) < 0.88`). |
 | 4 | **Best** | Top move, or `expected_loss < 0.008`. |
 | 5 | **Excellent** | `< 0.025` |
@@ -67,4 +69,4 @@ acc  = 103.1668100711649 · e^(−0.04354415386753951 · (win%_before − win%_a
 
 Per colour, game accuracy = (volatility-weighted mean + harmonic mean) / 2, where each move's weight is the standard deviation of win% over a sliding window of `clamp((positions − 1) / 10, 2, 8)` positions, clamped to [0.5, 12]. Book moves are skipped but keep their place in the windows.
 
-The "played like" Elo is a rough interpolation from accuracy (`elo_from_accuracy`). One game is a small sample.
+The "played like" rating is `3100·e^(−ACPL/100)` from the average centipawn loss of non-book moves (`elo_from_acpl`): ACPL 15 ≈ 2650, 45 ≈ 2000, 75 ≈ 1450. The old accuracy breakpoints rated a 2710's bad World Championship game at 1200. One game is a small sample.

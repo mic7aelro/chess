@@ -14,6 +14,7 @@ import { PlayBoard, PlayPanel } from '@/views/PlayView';
 import { GamesPanel } from '@/views/GamesPanel';
 import { useReview, type View } from '@/store/review';
 import { usePlay } from '@/store/play';
+import { useEngineSettings } from '@/store/engine';
 import type { SavedReview } from '@/lib/library';
 
 const RepertoirePanel = dynamic(() => import('@/components/RepertoirePanel').then((m) => m.RepertoirePanel), {
@@ -41,6 +42,7 @@ function App() {
   const view = useReview((s) => s.view);
   const setView = useReview((s) => s.setView);
   useKeyboard(view);
+  useEffect(() => { useEngineSettings.persist.rehydrate(); }, []);
 
   return (
     <div className="flex h-dvh flex-col bg-bg-0 md:flex-row">
