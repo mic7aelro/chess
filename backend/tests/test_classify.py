@@ -10,11 +10,30 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from services.classify import (  # noqa: E402
     classify,
     cp_loss,
+    elo_from_acpl,
     game_accuracy,
     move_accuracy,
+    sacrifice_value,
     sacrificed_material,
     score_rank,
 )
+
+# World Championship 2026, game 6 (Gukesh–Sindarov, 0-1)
+WC6_NC5 = "r5k1/pp1qp1bp/1nn3p1/3b4/3pNB2/P4Q2/1PP2PPP/2KR1B1R w - - 1 18"
+WC6_RXF3 = "r1bq2k1/pp2p1bp/1nn2rp1/3p4/8/2N1BNQ1/PPP2PPP/2KR1B1R b - - 1 13"
+
+
+def sac_line(fen: str, san: str, reply: list[str]) -> int:
+    board = chess.Board(fen)
+    move = board.parse_san(san)
+    line = board.copy()
+    line.push(move)
+    pv = []
+    for r in reply:
+        m = line.parse_san(r)
+        pv.append(m)
+        line.push(m)
+    return sacrifice_value(board, move, pv)
 
 
 def sac(fen: str, san: str) -> int:
@@ -46,6 +65,25 @@ class SacrificeTests(unittest.TestCase):
     def test_mate_is_never_a_sacrifice(self):
         fen = "6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1"
         self.assertEqual(sac(fen, "Rd8#"), 0)
+
+
+class ConfirmedSacrificeTests(unittest.TestCase):
+    def test_counter_attack_that_uncovers_own_queen_is_not_a_sacrifice(self):
+        # 18.Nc5 lets ...Bxf3 but hits the queen on d7: an exchange offer, not a sacrifice.
+        self.assertGreaterEqual(sac(WC6_NC5, "Nc5"), 200)   # SEE alone is fooled
+        self.assertEqual(sac_line(WC6_NC5, "Nc5", ["Qc8"]), 0)
+
+    def test_exchange_sacrifice_that_stays_down_is_a_sacrifice(self):
+        # 13...Rxf3 gives the rook for a knight and Black stays an exchange down.
+        self.assertEqual(sac_line(WC6_RXF3, "Rxf3", ["gxf3", "d4"]), 200)
+        self.assertEqual(sac_line(WC6_RXF3, "Rxf3", ["Qxf3", "d4"]), 200)
+
+    def test_declined_offer_without_counter_threat_is_a_sacrifice(self):
+        fen = "r1bq1rk1/pppn1ppp/4p3/3pP3/1b1P4/2NB4/PPP2PPP/R1BQK1NR w KQ - 0 7"
+        self.assertEqual(sac_line(fen, "Bxh7+", ["Kh8"]), sac(fen, "Bxh7+"))
+
+    def test_no_reply_line_falls_back_to_see(self):
+        self.assertEqual(sac_line(WC6_RXF3, "Rxf3", []), sac(WC6_RXF3, "Rxf3"))
 
 
 class ScoreTests(unittest.TestCase):
@@ -89,6 +127,10 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(
             classify(900, 890, is_top_move=True, sacrifice_cp=0, second_best=200), "best")
 
+    def test_top_move_sacrifice_survives_search_noise(self):
+        # Rxf3 was the engine's move; the separate after-search scored it 26 cp lower.
+        self.assertEqual(classify(26, 0, is_top_move=True, sacrifice_cp=200, second_best=-40), "brilliant")
+
     def test_blunder(self):
         self.assertEqual(
             classify(50, -400, is_top_move=False, sacrifice_cp=0, second_best=30), "blunder")
@@ -112,6 +154,19 @@ class AccuracyTests(unittest.TestCase):
         acc = game_accuracy(evals, plies)
         self.assertIsNotNone(acc["white"])
         self.assertLess(acc["white"], acc["black"])
+
+
+class EloTests(unittest.TestCase):
+    def test_world_championship_level(self):
+        self.assertGreaterEqual(elo_from_acpl(15), 2600)
+
+    def test_bad_game_by_a_strong_player_is_not_beginner_level(self):
+        self.assertGreater(elo_from_acpl(55), 1700)
+
+    def test_monotonic_and_bounded(self):
+        self.assertGreater(elo_from_acpl(20), elo_from_acpl(60))
+        self.assertEqual(elo_from_acpl(10_000), 100)
+        self.assertLessEqual(elo_from_acpl(0), 3100)
 
 
 if __name__ == "__main__":

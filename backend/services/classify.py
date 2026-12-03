@@ -143,6 +143,72 @@ def sacrificed_material(board: chess.Board, move: chess.Move) -> int:
     return max(0, worst - captured_value)
 
 
+def material_balance(board: chess.Board, color: chess.Color) -> int:
+    """`color`'s material minus the opponent's, in centipawns (kings excluded)."""
+    total = 0
+    for piece_type, value in PIECE_VALUES.items():
+        total += value * (len(board.pieces(piece_type, color)) - len(board.pieces(piece_type, not color)))
+    return total
+
+
+def _threat(board: chess.Board, color: chess.Color) -> int:
+    """Most material `color` could win by SEE if it were its turn in `board`."""
+    probe = board.copy(stack=False)
+    probe.turn = color
+    probe.ep_square = None
+    best = 0
+    for sq in chess.SquareSet(probe.occupied_co[not color]):
+        piece = probe.piece_at(sq)
+        if piece is not None and piece.piece_type != chess.KING:
+            best = max(best, see(probe, sq))
+    return best
+
+
+# Plies of the opponent's best line to follow before judging how much material was really given up.
+SACRIFICE_PV_PLIES = 8
+
+
+def sacrifice_value(board: chess.Board, move: chess.Move, reply_pv: list[chess.Move] | None) -> int:
+    """Material genuinely sacrificed by `move`, confirmed against the engine's best reply line.
+
+    SEE alone mistakes counter-attacks for sacrifices: a knight move that uncovers an attack
+    on your own queen while hitting theirs "hangs" the queen, but nothing is given up.
+      - Accepted: follow `reply_pv` until the position is quiet; the sacrifice is the material
+        the mover is still down at that point.
+      - Declined (material level in the line): still a sacrifice when the offered piece could
+        have been taken and the move doesn't simply threaten equal material back.
+    """
+    offered = sacrificed_material(board, move)
+    if offered < SACRIFICE_MIN_CP:
+        return 0
+    if not reply_pv:
+        return offered
+
+    mover = board.turn
+    start = material_balance(board, mover)
+    after = board.copy(stack=False)
+    after.push(move)
+    line = after.copy(stack=False)
+    settled = None
+    for k, reply in enumerate(reply_pv[:SACRIFICE_PV_PLIES]):
+        if reply not in line.legal_moves:
+            break
+        capture = line.is_capture(reply)
+        line.push(reply)
+        if k >= 1 and not capture and not line.is_check():
+            settled = start - material_balance(line, mover)
+            break
+    deficit = settled if settled is not None else start - material_balance(line, mover)
+    if deficit >= SACRIFICE_MIN_CP:
+        return deficit
+
+    # Declined. A check forces the reply, so the offer stands; otherwise a counter-threat worth
+    # as much as the offered piece makes it an exchange offer, not a sacrifice.
+    if not after.is_check() and _threat(after, mover) >= offered:
+        return 0
+    return offered
+
+
 # ---------------------------------------------------------------------------
 # Classification
 # ---------------------------------------------------------------------------
@@ -165,10 +231,13 @@ def classify(
         return "miss"
 
     near_top = is_top_move or loss_cp <= BRILLIANT_MAX_CP_LOSS
+    # The before and after positions are separate searches, so even the engine's own move can
+    # look slightly worse than itself; that noise must not cost a top move its brilliancy.
+    sac_loss = 0.0 if is_top_move else expected_loss
 
     # Brilliant: a real piece sacrifice that is (practically) the engine's move, in a
     # position that was not already decided, and that doesn't leave the mover worse off.
-    if sacrifice_cp >= SACRIFICE_MIN_CP and near_top and expected_loss < 0.02 and wp_played >= 0.45:
+    if sacrifice_cp >= SACRIFICE_MIN_CP and near_top and sac_loss < 0.02 and wp_played >= 0.45:
         forced_mate = is_mate(score_after) and score_after > 0 and not is_mate(score_before)
         if score_before < DECIDED_CP or forced_mate:
             return "brilliant"
@@ -257,24 +326,12 @@ def game_accuracy(evals_white: list[int], plies: list[tuple[int, bool]]) -> dict
     return out
 
 
-# Rough "played like" rating from lichess-style accuracy (which runs higher than the
-# old exp(-0.003·cp) score). A single game is a noisy sample — treat it as a vibe.
-_ELO_BREAKPOINTS = [
-    (100.0, 3000),
-    (97.0, 2500),
-    (93.0, 2000),
-    (88.0, 1600),
-    (82.0, 1300),
-    (75.0, 1000),
-    (65.0, 700),
-    (50.0, 400),
-    (0.0, 100),
-]
-
-
-def elo_from_accuracy(pct: float) -> int:
-    for (hi_pct, hi_elo), (lo_pct, lo_elo) in zip(_ELO_BREAKPOINTS, _ELO_BREAKPOINTS[1:]):
-        if pct >= lo_pct:
-            t = (pct - lo_pct) / (hi_pct - lo_pct)
-            return round((lo_elo + t * (hi_elo - lo_elo)) / 50) * 50
-    return 100
+# Rough "played like" rating from average centipawn loss (non-book moves, losses capped at
+# 1000 cp): ≈ 3100·e^(−ACPL/100), so ACPL 15 ≈ 2650, 45 ≈ 2000, 75 ≈ 1450, 120 ≈ 950.
+# The old accuracy breakpoints rated a World Championship game at 1200. One game is a noisy
+# sample — treat it as a vibe, not a rating.
+def elo_from_acpl(acpl: float | None) -> int:
+    if acpl is None:
+        return 3000
+    elo = 3100 * math.exp(-max(0.0, acpl) / 100)
+    return max(100, min(3100, round(elo / 50) * 50))
