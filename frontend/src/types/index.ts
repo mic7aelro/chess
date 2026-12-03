@@ -34,8 +34,11 @@ export interface MoveEval {
   opening_name?: string | null;
   opening_eco?: string | null;
   fen: string;              // position after the move
+  /** Engine's best lines in the position before the move (best first; in-browser reviews). */
   top_lines: TopLine[];
   alt_lines: TopLine[];
+  /** The move played, then the opponent's best reply line; eval is after the move (in-browser reviews). */
+  played_line?: TopLine | null;
 }
 
 export interface PlayerStats {
