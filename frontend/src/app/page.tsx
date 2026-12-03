@@ -2,7 +2,7 @@
 
 import { useEffect } from 'react';
 import dynamic from 'next/dynamic';
-import { BookOpen, Library, ScrollText, Swords } from 'lucide-react';
+import { BookOpen, Globe, Library, ScrollText, Swords } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { ToastProvider, useToast } from '@/components/Toast';
 import { LibraryPanel } from '@/components/LibraryPanel';
@@ -11,6 +11,7 @@ import { ReviewBoard } from '@/views/ReviewBoard';
 import { ReviewPanel } from '@/views/ReviewPanel';
 import { PanelHeader } from '@/components/PanelHeader';
 import { PlayBoard, PlayPanel } from '@/views/PlayView';
+import { GamesPanel } from '@/views/GamesPanel';
 import { useReview, type View } from '@/store/review';
 import { usePlay } from '@/store/play';
 import type { SavedReview } from '@/lib/library';
@@ -23,6 +24,7 @@ const RepertoirePanel = dynamic(() => import('@/components/RepertoirePanel').the
 const NAV: { view: View; label: string; icon: React.ComponentType<{ size?: number; strokeWidth?: number }> }[] = [
   { view: 'review', label: 'Review', icon: BookOpen },
   { view: 'play', label: 'Play', icon: Swords },
+  { view: 'games', label: 'Games', icon: Globe },
   { view: 'library', label: 'Library', icon: Library },
   { view: 'repertoire', label: 'Repertoire', icon: ScrollText },
 ];
@@ -65,7 +67,7 @@ function App() {
         ) : (
           <Workspace
             board={view === 'play' ? <PlayBoard /> : <ReviewBoard />}
-            panel={view === 'play' ? <PlayPanel /> : view === 'library' ? <LibraryView /> : <ReviewPanel />}
+            panel={view === 'play' ? <PlayPanel /> : view === 'library' ? <LibraryView /> : view === 'games' ? <GamesPanel /> : <ReviewPanel />}
           />
         )}
       </main>

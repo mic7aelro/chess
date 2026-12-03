@@ -49,7 +49,7 @@ chess/
 │   │   │   ├── layout.tsx
 │   │   │   └── globals.css      # Design tokens + primitives (.btn, .card, .field, .segmented, .move-cell)
 │   │   ├── store/               # zustand: review.ts (game, cursor, side line, review run), play.ts, live.ts
-│   │   ├── views/               # ReviewBoard / ReviewPanel, PlayView (board + panel per view)
+│   │   ├── views/               # ReviewBoard / ReviewPanel, PlayView, GamesPanel (board + panel per view)
 │   │   ├── components/
 │   │   │   ├── Board.tsx        # react-chessboard wrapper: highlights, arrows, classification badge
 │   │   │   ├── BoardArea.tsx    # Player strips + eval bar + board + nav, sized by ResizeObserver
@@ -62,6 +62,7 @@ chess/
 │   │   ├── lib/
 │   │   │   ├── api.ts           # SSE client (review + live), engine/opening/tablebase calls
 │   │   │   ├── chess.ts         # FEN/SAN helpers, eval formatting, classification labels
+│   │   │   ├── sources.ts       # Browser-side fetches: Lichess broadcast (World Championship), chess.com archives
 │   │   │   └── library.ts       # Library + repertoire endpoints
 │   │   └── types/
 │   │       └── index.ts         # Shared TypeScript interfaces
@@ -91,6 +92,8 @@ chess/
 - **Live engine** — one SSE stream per position (debounced 90 ms, aborted on navigation)
 - **Library** — save/load games with folder organisation, stored in MongoDB Atlas
 - **Free play mode** — play from start position, then hit Review to analyse
+- **World Championship 2026** — Games view loads Gukesh–Sindarov live from the Lichess broadcast (`WORLD_CHAMPIONSHIP.tourId` in `lib/sources.ts`), shows the match score, polls every 60 s while a game is live; one click reviews a game
+- **Chess.com import** — Games view fetches a player's monthly archives from the chess.com public API (CORS-enabled, straight from the browser); username remembered in localStorage, board oriented to the player's colour
 
 ---
 
@@ -138,6 +141,7 @@ Components subscribe with `useShallow` selectors so a new engine depth re-render
 ### Views
 - `review` — analysis board / import → review report, eval graph, moves, side lines
 - `play` — play Stockfish, then send the game to review
+- `games` — World Championship match + chess.com import (board keeps showing the current review)
 - `library` — saved games (board keeps showing the current review)
 - `repertoire` — opening repertoire builder and drills
 

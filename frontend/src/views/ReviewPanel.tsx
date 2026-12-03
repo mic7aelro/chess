@@ -2,7 +2,6 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { Chess } from 'chess.js';
 import { ArrowRight, Download, FilePlus2, Save, Sparkles } from 'lucide-react';
 import { selectDisplay, useReview } from '@/store/review';
 import { useLive } from '@/store/live';
@@ -200,40 +199,14 @@ function ProgressCard() {
 }
 
 function ImportCard() {
-  const { pgn, error, setPgn, review, load } = useReview(useShallow((s) => ({
-    pgn: s.pgn, error: s.error, setPgn: s.setPgn, review: s.review, load: s.load,
+  const { pgn, error, setPgn, review, openPgn } = useReview(useShallow((s) => ({
+    pgn: s.pgn, error: s.error, setPgn: s.setPgn, review: s.review, openPgn: s.openPgn,
   })));
   const [localError, setLocalError] = useState<string | null>(null);
 
   function quickLoad() {
-    const text = pgn.trim();
-    if (!text) return;
-    setLocalError(null);
-    const parts = text.split(/\s+/);
-    if (parts.length >= 4 && parts[0].split('/').length === 8) {
-      try {
-        const fen = new Chess(text).fen();
-        load({ headers: {}, starting_fen: fen, initial_lines: [], moves: [], white: { accuracy: 0, elo: 0 }, black: { accuracy: 0, elo: 0 } },
-          { pgn: '', quick: true });
-      } catch { setLocalError('That FEN isn’t a legal position.'); }
-      return;
-    }
-    try {
-      const chess = new Chess();
-      chess.loadPgn(text);
-      const history = chess.history({ verbose: true });
-      if (!history.length) { setLocalError('No moves found in that PGN.'); return; }
-      const headers = chess.getHeaders() as Record<string, string>;
-      const start = history[0].before;
-      const moves: MoveEval[] = history.map((m, i) => ({
-        ply: i + 1, san: m.san, uci: m.lan, from_sq: m.from, to_sq: m.to, eval: 0, cp_loss: 0,
-        classification: null, is_book: false, fen: m.after, top_lines: [], alt_lines: [],
-      }));
-      load({ headers, starting_fen: start, initial_lines: [], moves, white: { accuracy: 0, elo: 0 }, black: { accuracy: 0, elo: 0 } },
-        { pgn: text, quick: true });
-    } catch {
-      setLocalError('Couldn’t read that PGN.');
-    }
+    if (!pgn.trim()) return;
+    setLocalError(openPgn(pgn));
   }
 
   const err = localError ?? error;
