@@ -44,12 +44,22 @@ function closePool() {
 }
 
 /**
+ * Throw the review workers away. Used when the page comes back from the background and they have
+ * stopped answering (iOS can freeze or kill workers of a hidden tab): searches still running on them
+ * reject, and the next review starts fresh workers.
+ */
+export function resetPool() {
+  if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
+  closePool();
+}
+
+/**
  * Search every position (in parallel across the pool), fresh hash per position so results are
  * deterministic. Resolves with one result per FEN, in order; `null` for positions not searched.
  */
 export async function searchAll(
   fens: (string | null)[],
-  opts: { flavor: EngineFlavor; depth: number; multipv: number; signal?: AbortSignal; onDone?: () => void },
+  opts: { flavor: EngineFlavor; depth: number; multipv: number; signal?: AbortSignal; onDone?: (i: number, result: SearchResult | null) => void },
 ): Promise<(SearchResult | null)[]> {
   if (idleTimer) { clearTimeout(idleTimer); idleTimer = null; }
   active++;
@@ -62,7 +72,7 @@ export async function searchAll(
 
 async function runOnPool(
   fens: (string | null)[],
-  opts: { flavor: EngineFlavor; depth: number; multipv: number; signal?: AbortSignal; onDone?: () => void },
+  opts: { flavor: EngineFlavor; depth: number; multipv: number; signal?: AbortSignal; onDone?: (i: number, result: SearchResult | null) => void },
 ): Promise<(SearchResult | null)[]> {
   if (!pool || pool.flavor !== opts.flavor) {
     closePool();
@@ -85,8 +95,10 @@ async function runOnPool(
       if (fen) {
         if (opts.signal?.aborted) return;
         results[i] = await engine.search(fen, { depth: opts.depth, multipv: opts.multipv, fresh: true, signal: opts.signal });
+        // An aborted search returns whatever depth it reached: never report that as a finished position.
+        if (opts.signal?.aborted) return;
       }
-      opts.onDone?.();
+      opts.onDone?.(i, results[i]);
     }
   };
   await Promise.all(engines.map(worker));

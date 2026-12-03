@@ -1,11 +1,12 @@
 import asyncio
 import json
+import re
 import time
 from functools import lru_cache
 
 import chess
 import requests
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
@@ -98,6 +99,104 @@ async def stream_analyse(body: PgnRequest):
             task.cancel()
 
     return StreamingResponse(generate(), media_type="text/event-stream", headers=_SSE_HEADERS)
+
+
+# ---------------------------------------------------------------------------
+# Background jobs: a review that keeps going while the phone is away.
+# A phone freezes the page (and its in-browser engine) when it goes out of sight; just before that,
+# the page hands the game over here and picks up the result when it comes back.
+# Kept in memory: a restart loses them, and the page then carries on with its own engine.
+# ---------------------------------------------------------------------------
+
+_JOB_ID = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+_JOB_TTL_S = 3600          # finished jobs are kept this long for the page to collect
+_MAX_RUNNING_JOBS = 2
+_MAX_JOBS = 100
+_jobs: dict[str, dict] = {}
+
+
+def _prune_jobs() -> None:
+    now = time.time()
+    for job_id, job in list(_jobs.items()):
+        if job["status"] != "running" and now - job["updated"] > _JOB_TTL_S:
+            _jobs.pop(job_id, None)
+
+
+def _job_view(job: dict) -> dict:
+    return {
+        "status": job["status"],
+        "analyzed": job["analyzed"],
+        "total": job["total"],
+        "result": job["result"] if job["status"] == "done" else None,
+        "error": job["error"],
+    }
+
+
+@router.post("/jobs", status_code=202)
+async def start_job(request: Request):
+    """Start a detached review, or return the one already started under this id.
+
+    Body: JSON {"id": client-chosen id, "pgn": ...}, sent as text/plain: it comes from
+    navigator.sendBeacon while the page is being hidden, which can't make a CORS preflight.
+    """
+    try:
+        body = json.loads(await request.body())
+        job_id, pgn = str(body["id"]), str(body["pgn"])
+    except (ValueError, KeyError, TypeError):
+        raise HTTPException(status_code=400, detail="Expected JSON {id, pgn}")
+    if not _JOB_ID.match(job_id):
+        raise HTTPException(status_code=400, detail="Invalid job id")
+
+    _prune_jobs()
+    if job_id in _jobs:
+        return _job_view(_jobs[job_id])
+    try:
+        parse_pgn(pgn)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    running = sum(1 for j in _jobs.values() if j["status"] == "running")
+    if running >= _MAX_RUNNING_JOBS or len(_jobs) >= _MAX_JOBS:
+        raise HTTPException(status_code=429, detail="Too many reviews running")
+
+    job: dict = {"status": "running", "analyzed": 0, "total": 0, "result": None, "error": None, "updated": time.time()}
+    _jobs[job_id] = job
+
+    def on_progress(analysed: int, total: int) -> None:
+        job.update(analyzed=analysed, total=total, updated=time.time())
+
+    async def run() -> None:
+        started = time.perf_counter()
+        try:
+            result = await analyse_game(pgn, on_progress)
+            result["duration_ms"] = round((time.perf_counter() - started) * 1000)
+            job.update(status="done", result=result)
+        except asyncio.CancelledError:
+            job["status"] = "cancelled"
+            raise
+        except Exception as exc:
+            job.update(status="error", error=str(exc))
+        finally:
+            job["updated"] = time.time()
+
+    job["task"] = asyncio.create_task(run())   # the dict holds the only reference
+    return _job_view(job)
+
+
+@router.get("/jobs/{job_id}")
+async def get_job(job_id: str):
+    job = _jobs.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="No such job")
+    return _job_view(job)
+
+
+@router.delete("/jobs/{job_id}", status_code=204)
+async def cancel_job(job_id: str):
+    """The page finished first (or the review was cancelled): stop the engines."""
+    job = _jobs.pop(job_id, None)
+    if job and job["status"] == "running":
+        job["task"].cancel()
+    return Response(status_code=204)
 
 
 @router.get("/live")
