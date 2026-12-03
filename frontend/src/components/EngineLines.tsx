@@ -43,6 +43,9 @@ function SanToken({ san, white, num }: { san: string; white: boolean; num?: stri
   );
 }
 
+/** Shared by real rows and placeholders so the box keeps its height while a new position starts searching. */
+const CHIP = 'mt-px h-6 w-[52px] shrink-0 rounded-[var(--r-xs)]';
+
 function evalChip(cp: number) {
   // White's perspective: light chip when White is better, dark when Black is.
   if (cp > 0) return 'bg-[#ececec] text-[#1a1a1d]';
@@ -55,7 +58,7 @@ const LineRow = memo(function LineRow({ line, isWhiteToMove, onPlay }: { line: T
   const moves = line.moves?.length ? line.moves : [line.san];
   return (
     <div className="group flex items-start gap-2 px-3 py-[7px]">
-      <span className={`tnum mt-px w-[52px] shrink-0 rounded-[var(--r-xs)] py-[3px] text-center font-mono text-[11.5px] font-bold ${evalChip(line.eval)}`}>
+      <span className={`${CHIP} tnum text-center font-mono text-[11.5px] font-bold leading-6 ${evalChip(line.eval)}`}>
         {formatEval(line.eval)}
       </span>
       <button
@@ -110,7 +113,7 @@ function EngineLinesImpl({ lines, isWhiteToMove, depth, searching, error, rows =
           ? lines.map((line, i) => <LineRow key={i} line={line} isWhiteToMove={isWhiteToMove} onPlay={onPlayLine} />)
           : Array.from({ length: rows }, (_, i) => (
             <div key={i} className="flex items-center gap-2 px-3 py-[7px]">
-              <span className="h-[22px] w-[52px] rounded-[var(--r-xs)] bg-bg-3" />
+              <span className={`${CHIP} bg-bg-3`} />
               <span className="h-3 flex-1 rounded bg-bg-3" style={{ maxWidth: `${80 - i * 15}%` }} />
             </div>
           ))}
