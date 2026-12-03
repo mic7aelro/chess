@@ -104,6 +104,12 @@ describe('classify', () => {
   it('sacrifice in a decided position is not brilliant', () => expect(c(1001, 697, false, 400, 900)).not.toBe('brilliant'));
   it('sound sacrifice in a balanced position is brilliant', () => expect(c(80, 75, true, 300, 20)).toBe('brilliant'));
   it('sacrifice leading to forced mate is brilliant', () => expect(c(700, 10003, true, 500, 650)).toBe('brilliant'));
+  it("mating sacrifice in a won position is brilliant (Morphy's 16.Qb8+)", () => {
+    const fen = '4kb1r/p2n1ppp/4q3/4p1B1/4P3/1Q6/PPP2PPP/2KR4 w k - 0 16';
+    expect(sacLine(fen, 'Qb8+', ['Nxb8', 'Rd8#'])).toBe(900);
+    expect(c(10002, 10001, true, 900, 900)).toBe('brilliant');
+  });
+  it('non-mating sacrifice in a won position is not brilliant', () => expect(c(900, 880, true, 300, 850)).not.toBe('brilliant'));
   it('sacrifice that is not the engine move is not brilliant', () => expect(c(100, 40, false, 300, 60)).not.toBe('brilliant'));
   it('a mate-threat sacrifice need not be the engine move (17.Qh6)', () => {
     const o = { isTopMove: false, sacrificeCp: 300, secondBest: 499 };

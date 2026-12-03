@@ -28,7 +28,7 @@ GREAT_MAX_CP_LOSS = 15
 # Net material the mover must give up (after any exchange on the square) for a sacrifice.
 SACRIFICE_MIN_CP = 200
 # A sacrifice in a position that is already decided is not brilliant (≈ +5 pawns),
-# unless it is the start of a forced mate.
+# unless it forces mate.
 DECIDED_CP = 500
 # A sacrifice that threatens mate in one gets more room, as on chess.com: it needn't be the engine's
 # move and the mover may already be winning, as long as it keeps a clear win.
@@ -307,7 +307,9 @@ def classify(
     # Brilliant: a real piece sacrifice that is (practically) the engine's move, in a
     # position that was not already decided, and that doesn't leave the mover worse off.
     if sacrifice_cp >= SACRIFICE_MIN_CP and near_top and sac_loss < 0.02 and wp_played >= 0.45:
-        forced_mate = is_mate(score_after) and score_after > 0 and not is_mate(score_before)
+        # A sacrifice that forces mate is brilliant even when the game was already won
+        # (Morphy's 16.Qb8+!! in the Opera Game); other sacs in won positions are not.
+        forced_mate = is_mate(score_after) and score_after > 0
         if score_before < DECIDED_CP or forced_mate:
             return "brilliant"
 

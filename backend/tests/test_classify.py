@@ -151,6 +151,15 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(
             classify(700, 10003, is_top_move=True, sacrifice_cp=500, second_best=650), "brilliant")
 
+    def test_mating_sacrifice_in_won_position_is_brilliant(self):
+        # Morphy, Opera Game, 16.Qb8+!! Nxb8 17.Rd8# — already mate in 2 before the move.
+        fen = "4kb1r/p2n1ppp/4q3/4p1B1/4P3/1Q6/PPP2PPP/2KR4 w k - 0 16"
+        self.assertEqual(sac_line(fen, "Qb8+", ["Nxb8", "Rd8#"]), 900)
+        self.assertEqual(classify(10002, 10001, is_top_move=True, sacrifice_cp=900, second_best=900), "brilliant")
+
+    def test_non_mating_sacrifice_in_won_position_is_not_brilliant(self):
+        self.assertNotEqual(classify(900, 880, is_top_move=True, sacrifice_cp=300, second_best=850), "brilliant")
+
     def test_sacrifice_that_is_not_the_engine_move_is_not_brilliant(self):
         self.assertNotEqual(
             classify(100, 40, is_top_move=False, sacrifice_cp=300, second_best=60), "brilliant")
