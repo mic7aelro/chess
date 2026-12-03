@@ -53,11 +53,15 @@ function evalChip(cp: number) {
   return 'bg-bg-4 text-fg-0';
 }
 
-const LineRow = memo(function LineRow({ line, isWhiteToMove, onPlay }: { line: TopLine; isWhiteToMove: boolean; onPlay?: (m: string[]) => void }) {
+/** One engine line: eval chip + moves (click to play them on the board). Also used by the move verdict. */
+export const LineRow = memo(function LineRow({ line, isWhiteToMove, onPlay, label }: {
+  line: TopLine; isWhiteToMove: boolean; onPlay?: (m: string[]) => void; label?: string;
+}) {
   const [open, setOpen] = useState(false);
   const moves = line.moves?.length ? line.moves : [line.san];
   return (
     <div className="group flex items-start gap-2 px-3 py-[7px]">
+      {label && <span className="mt-[4px] w-[46px] shrink-0 text-[11px] font-medium text-fg-3">{label}</span>}
       <span className={`${CHIP} tnum text-center font-mono text-[11.5px] font-bold leading-6 ${evalChip(line.eval)}`}>
         {formatEval(line.eval)}
       </span>

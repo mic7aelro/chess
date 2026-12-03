@@ -7,10 +7,11 @@ import { Chess } from 'chess.js';
 import {
   MATE_BASE, classify, cpLoss, eloFromAcpl, gameAccuracy, sacrificeValue,
 } from '@/lib/analysis/classify';
-import type { AnalysisResult, MoveEval } from '@/types';
+import type { AnalysisResult, MoveEval, TopLine } from '@/types';
 import { collectBook } from './book';
+import { toTopLines } from './live';
 import { searchAll } from './engines';
-import { ENGINE_LABEL, type EngineFlavor, type SearchResult } from './uci';
+import { ENGINE_LABEL, type EngineFlavor, type SearchResult, type UciLine } from './uci';
 
 export const REVIEW_DEPTH = 18;
 
@@ -30,6 +31,15 @@ export function parseGame(pgn: string) {
   const history = chess.history({ verbose: true });
   if (!history.length) throw new Error('PGN has no moves');
   return { headers: chess.getHeaders() as Record<string, string>, history };
+}
+
+const LINE_PLIES = 10;
+const trimLine = (l: TopLine): TopLine => ({ ...l, moves: l.moves.slice(0, LINE_PLIES) });
+
+/** The move played followed by the opponent's best reply line (just the move when the game ended). */
+function playedLine(san: string, uci: string, fenAfter: string, reply: UciLine | undefined, evalWhite: number): TopLine {
+  const cont = reply ? toTopLines(fenAfter, [reply])[0] : undefined;
+  return { san, uci, moves: [san, ...(cont?.moves ?? [])].slice(0, LINE_PLIES), eval: cont?.eval ?? evalWhite };
 }
 
 export async function reviewGame(
@@ -96,7 +106,10 @@ export async function reviewGame(
       cp_loss: cpLoss(scoreBefore, scoreAfter),
       classification, best_san: bestSan, best_uci: bestUci, is_book: isBook,
       opening_name: opening?.name ?? null, opening_eco: opening?.eco ?? null,
-      fen: m.after, top_lines: [], alt_lines: [],
+      fen: m.after,
+      top_lines: toTopLines(m.before, before.slice(0, 2)).map(trimLine),
+      alt_lines: [],
+      played_line: playedLine(m.san, uci, m.after, lines(i + 1)[0], evalsWhite[i + 1]),
     };
   });
 

@@ -10,7 +10,8 @@ export interface LiveUpdate { depth: number; eval: number; lines: TopLine[]; don
 
 export const LIVE_MAX_DEPTH = 24;
 
-function toTopLines(fen: string, lines: UciLine[]): TopLine[] {
+/** Engine lines → SAN lines with White-POV evals (first 16 moves). */
+export function toTopLines(fen: string, lines: UciLine[]): TopLine[] {
   const white = fen.split(' ')[1] === 'w';
   return lines.map((l) => {
     const board = new Chess(fen);

@@ -5,7 +5,8 @@ import { useShallow } from 'zustand/react/shallow';
 import { ArrowRight, Download, FilePlus2, Save, Sparkles } from 'lucide-react';
 import { selectDisplay, useReview } from '@/store/review';
 import { useLive } from '@/store/live';
-import { EngineLines } from '@/components/EngineLines';
+import { EngineLines, LineRow } from '@/components/EngineLines';
+import { explainMove } from '@/lib/analysis/explain';
 import { PanelHeader } from '@/components/PanelHeader';
 import { EvalGraph } from '@/components/EvalGraph';
 import { MoveList } from '@/components/MoveList';
@@ -16,7 +17,7 @@ import { useToast } from '@/components/Toast';
 import { getRepertoire } from '@/lib/library';
 import { TablebaseCard } from '@/components/TablebaseCard';
 import { BAD, CLASSIFICATION_LABEL, START_FEN, buildPgn, formatEval, positionKey, whiteToMove } from '@/lib/chess';
-import type { AnalysisResult, Classification, MoveEval } from '@/types';
+import type { AnalysisResult, Classification, MoveEval, TopLine } from '@/types';
 
 export function ReviewPanel() {
   const s = useReview(useShallow((s) => ({
@@ -59,7 +60,7 @@ export function ReviewPanel() {
         {analysed && !display.exploring && (
           s.cursor === 0
             ? <ReviewSummary result={s.result!} onJump={jumpTo} />
-            : display.move && <Verdict move={display.move} cursor={s.cursor} />
+            : display.move && <Verdict move={display.move} cursor={s.cursor} fenBefore={s.cursor > 1 ? s.result!.moves[s.cursor - 2].fen : s.result!.starting_fen} />
         )}
 
         {analysed && (
@@ -138,40 +139,66 @@ function LiveLines({ fen }: { fen: string }) {
   );
 }
 
-function Verdict({ move, cursor }: { move: MoveEval; cursor: number }) {
+const PHRASE: Record<Classification, string> = {
+  brilliant: 'is brilliant', great: 'is a great move', best: 'is the best move', excellent: 'is excellent',
+  good: 'is good', book: 'is a book move', inaccuracy: 'is an inaccuracy', mistake: 'is a mistake',
+  miss: 'is a missed win', blunder: 'is a blunder',
+};
+
+/** The selected move: verdict, a plain-language explanation and the engine's lines around it. */
+function Verdict({ move, cursor, fenBefore }: { move: MoveEval; cursor: number; fenBefore: string }) {
   const cls = move.classification;
+  const explanation = useMemo(() => explainMove({
+    fenBefore, san: move.san, classification: cls,
+    evalBefore: move.eval_before ?? 0, evalAfter: move.eval,
+    topLines: move.top_lines ?? [], playedLine: move.played_line, openingName: move.opening_name,
+  }), [fenBefore, move, cls]);
   if (!cls) return null;
   const color = CLASSIFICATION_COLOR[cls];
-  const phrase: Record<Classification, string> = {
-    brilliant: 'is brilliant', great: 'is a great move', best: 'is the best move', excellent: 'is excellent',
-    good: 'is good', book: 'is a book move', inaccuracy: 'is an inaccuracy', mistake: 'is a mistake',
-    miss: 'is a missed win', blunder: 'is a blunder',
-  };
-  const showBest = BAD.has(cls) && move.best_san && move.best_san !== move.san;
-  function tryBest() {
+  const white = whiteToMove(fenBefore);
+  const best = move.top_lines?.[0];
+  const second = move.top_lines?.[1];
+  const played = move.played_line;
+  const playedIsBest = best ? best.moves[0] === move.san : move.best_san === move.san;
+
+  // Lines worth showing: the better move and what the played move runs into, or (for the best move) the follow-up and the alternative.
+  const rows: { label: string; line: TopLine }[] = [];
+  if (cls !== 'book') {
+    if (!playedIsBest && best) rows.push({ label: 'Best', line: best });
+    if (played && played.moves.length > 1) rows.push({ label: playedIsBest ? 'Line' : 'Played', line: played });
+    if (playedIsBest && second) rows.push({ label: 'Also', line: second });
+  }
+  const legacyBest = !rows.length && BAD.has(cls) && move.best_san && move.best_san !== move.san;
+
+  function playLine(moves: string[]) {
     const st = useReview.getState();
     st.goTo(cursor - 1);
-    st.playSan([move.best_san!]);
+    st.playSan(moves);
   }
+
   return (
-    <div key={cursor} className="card card-tone fade-up flex items-center gap-3 px-3 py-2.5" style={{ '--tone': color } as React.CSSProperties}>
-      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full" style={{ backgroundColor: color }}>
-        <ClassificationIcon classification={cls} size={16} color="#fff" />
-      </span>
-      <div className="min-w-0 flex-1">
-        <p className="truncate text-[13.5px] text-fg-0">
-          <span className="font-mono font-semibold">{move.san}</span> {phrase[cls]}
-        </p>
-        <p className="tnum text-[12px] text-fg-2">
-          {move.opening_name && cls === 'book' ? move.opening_name : (
-            <>Eval {formatEval(move.eval)}{move.cp_loss > 0 && !['book', 'best', 'brilliant', 'great'].includes(cls) ? ` · −${(move.cp_loss / 100).toFixed(2)} vs best` : ''}</>
-          )}
-        </p>
+    <div key={cursor} className="card card-tone fade-up overflow-hidden" style={{ '--tone': color } as React.CSSProperties}>
+      <div className="flex items-start gap-3 px-3 py-2.5">
+        <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-full" style={{ backgroundColor: color }}>
+          <ClassificationIcon classification={cls} size={16} color="#fff" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="flex items-baseline justify-between gap-2 text-[13.5px] text-fg-0">
+            <span className="truncate"><span className="font-mono font-semibold">{move.san}</span> {PHRASE[cls]}</span>
+            <span className="tnum shrink-0 font-mono text-[12px] text-fg-2">{formatEval(move.eval)}</span>
+          </p>
+          {explanation && <p className="mt-1 text-[12.5px] leading-relaxed text-fg-1">{explanation}</p>}
+        </div>
+        {legacyBest && (
+          <button type="button" className="btn btn-secondary btn-sm shrink-0" onClick={() => playLine([move.best_san!])} title="Play the engine's move as a side line">
+            Best: <span className="font-mono">{move.best_san}</span>
+          </button>
+        )}
       </div>
-      {showBest && (
-        <button type="button" className="btn btn-secondary btn-sm shrink-0" onClick={tryBest} title="Play the engine's move as a side line">
-          Best: <span className="font-mono">{move.best_san}</span>
-        </button>
+      {rows.length > 0 && (
+        <div className="divide-y divide-[var(--line)] border-t border-line">
+          {rows.map((r) => <LineRow key={r.label} label={r.label} line={r.line} isWhiteToMove={white} onPlay={playLine} />)}
+        </div>
       )}
     </div>
   );
