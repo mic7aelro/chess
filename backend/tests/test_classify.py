@@ -82,6 +82,15 @@ class ConfirmedSacrificeTests(unittest.TestCase):
         fen = "r1bq1rk1/pppn1ppp/4p3/3pP3/1b1P4/2NB4/PPP2PPP/R1BQK1NR w KQ - 0 7"
         self.assertEqual(sac_line(fen, "Bxh7+", ["Kh8"]), sac(fen, "Bxh7+"))
 
+    def test_piece_won_back_in_the_line_is_not_a_sacrifice(self):
+        # WC 2026 game 1, 27.Nxf5+: ...Bxf5 Rxf5+ regains the piece — a tactic, not a sac.
+        fen = "r5r1/1pp1kp2/2n1b2p/2p2p2/1bP3P1/1P2B1NP/4R3/3RN1K1 w - - 0 27"
+        self.assertEqual(sac_line(fen, "Nxf5+", ["Kf6", "Rf2", "Rgd8", "Nd3", "Bxf5", "Rxf5+", "Kg7", "Rh5"]), 0)
+
+    def test_piece_already_hanging_is_not_offered(self):
+        # WC 2026 game 3, 48...Kxf5: the rook on e1 was lost before the move.
+        self.assertEqual(sac("8/8/2b1kP2/2p2P1p/8/P1Bp2KP/8/4r3 b - - 0 48", "Kxf5"), 0)
+
     def test_no_reply_line_falls_back_to_see(self):
         self.assertEqual(sac_line(WC6_RXF3, "Rxf3", []), sac(WC6_RXF3, "Rxf3"))
 

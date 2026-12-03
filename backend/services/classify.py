@@ -120,7 +120,9 @@ def sacrificed_material(board: chess.Board, move: chess.Move) -> int:
 
     After the move, find the mover's piece the opponent can win the most from by SEE,
     then subtract whatever the move itself captured. Pawns and kings don't count as
-    sacrificed pieces (a pawn sac is not a "brilliant" piece sacrifice).
+    sacrificed pieces (a pawn sac is not a "brilliant" piece sacrifice). A piece that was
+    already hanging just as badly before the move isn't offered by it: that is ignoring a
+    threat (often because the piece was lost anyway), not a sacrifice.
     """
     mover = board.turn
     captured = board.piece_at(move.to_square)
@@ -134,12 +136,19 @@ def sacrificed_material(board: chess.Board, move: chess.Move) -> int:
     if after.is_checkmate():
         return 0
 
+    before_probe = board.copy(stack=False)
+    before_probe.turn = not mover
+    before_probe.ep_square = None
+
     worst = 0
     for sq in chess.SquareSet(after.occupied_co[mover]):
         piece = after.piece_at(sq)
         if piece is None or piece.piece_type in (chess.PAWN, chess.KING):
             continue
-        worst = max(worst, see(after, sq))
+        hanging = see(after, sq)
+        if hanging and sq != move.to_square and see(before_probe, sq) >= hanging:
+            continue
+        worst = max(worst, hanging)
     return max(0, worst - captured_value)
 
 
@@ -171,12 +180,14 @@ SACRIFICE_PV_PLIES = 8
 def sacrifice_value(board: chess.Board, move: chess.Move, reply_pv: list[chess.Move] | None) -> int:
     """Material genuinely sacrificed by `move`, confirmed against the engine's best reply line.
 
-    SEE alone mistakes counter-attacks for sacrifices: a knight move that uncovers an attack
-    on your own queen while hitting theirs "hangs" the queen, but nothing is given up.
-      - Accepted: follow `reply_pv` until the position is quiet; the sacrifice is the material
-        the mover is still down at that point.
-      - Declined (material level in the line): still a sacrifice when the offered piece could
-        have been taken and the move doesn't simply threaten equal material back.
+    SEE alone mistakes tactics for sacrifices: a knight move that uncovers an attack on your
+    own queen while hitting theirs "hangs" the queen, and a capture-with-check that wins the
+    piece back a few moves later "hangs" the knight. Follow `reply_pv` (up to 8 plies) and
+    judge at its last quiet position:
+      - still down ≥ SACRIFICE_MIN_CP → that's the sacrifice;
+      - the opponent took material but the mover is (nearly) level again → a tactic, not a sac;
+      - the offer was declined → still a sacrifice when the move doesn't simply threaten
+        equal material back (a check forces the reply, so a checking offer stands).
     """
     offered = sacrificed_material(board, move)
     if offered < SACRIFICE_MIN_CP:
@@ -189,21 +200,25 @@ def sacrifice_value(board: chess.Board, move: chess.Move, reply_pv: list[chess.M
     after = board.copy(stack=False)
     after.push(move)
     line = after.copy(stack=False)
-    settled = None
+    accepted = False
+    quiet_deficit = None
     for k, reply in enumerate(reply_pv[:SACRIFICE_PV_PLIES]):
         if reply not in line.legal_moves:
             break
+        taken = line.piece_at(reply.to_square)
+        if line.turn != mover and taken is not None and taken.piece_type not in (chess.PAWN, chess.KING):
+            accepted = True
         capture = line.is_capture(reply)
         line.push(reply)
         if k >= 1 and not capture and not line.is_check():
-            settled = start - material_balance(line, mover)
-            break
-    deficit = settled if settled is not None else start - material_balance(line, mover)
+            quiet_deficit = start - material_balance(line, mover)
+    deficit = quiet_deficit if quiet_deficit is not None else start - material_balance(line, mover)
+
     if deficit >= SACRIFICE_MIN_CP:
         return deficit
-
-    # Declined. A check forces the reply, so the offer stands; otherwise a counter-threat worth
-    # as much as the offered piece makes it an exchange offer, not a sacrifice.
+    if accepted:
+        # Taken, and the mover is no more than a pawn down by the end of the line.
+        return offered if deficit >= PIECE_VALUES[chess.PAWN] else 0
     if not after.is_check() and _threat(after, mover) >= offered:
         return 0
     return offered
