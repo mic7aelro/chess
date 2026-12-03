@@ -154,7 +154,7 @@ function Verdict({ move, cursor }: { move: MoveEval; cursor: number }) {
     st.playSan([move.best_san!]);
   }
   return (
-    <div key={cursor} className="card fade-up flex items-center gap-3 px-3 py-2.5" style={{ boxShadow: `inset 3px 0 0 ${color}` }}>
+    <div key={cursor} className="card card-tone fade-up flex items-center gap-3 px-3 py-2.5" style={{ '--tone': color } as React.CSSProperties}>
       <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full" style={{ backgroundColor: color }}>
         <ClassificationIcon classification={cls} size={16} color="#fff" />
       </span>

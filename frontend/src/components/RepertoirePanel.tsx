@@ -471,12 +471,12 @@ export function RepertoirePanel() {
             </div>
 
             {drill.result === 'correct' && (
-              <p key={`c${drill.total}`} className="card fade-up flex items-center gap-2 px-3 py-2.5 text-[13px] text-fg-0" style={{ boxShadow: 'inset 3px 0 0 var(--pos)' }}>
+              <p key={`c${drill.total}`} className="card card-tone fade-up flex items-center gap-2 px-3 py-2.5 text-[13px] text-fg-0" style={{ '--tone': 'var(--pos)' } as React.CSSProperties}>
                 <Check size={16} className="text-pos" /> Correct
               </p>
             )}
             {drill.result === 'wrong' && (
-              <p key={`w${drill.total}`} className="card fade-up flex items-center gap-2 px-3 py-2.5 text-[13px] text-fg-0" style={{ boxShadow: 'inset 3px 0 0 var(--neg)' }}>
+              <p key={`w${drill.total}`} className="card card-tone fade-up flex items-center gap-2 px-3 py-2.5 text-[13px] text-fg-0" style={{ '--tone': 'var(--neg)' } as React.CSSProperties}>
                 <X size={16} className="text-neg" />
                 {drill.expected ? <>Not your prep. You play <span className="font-mono font-semibold">{drill.expected}</span> here.</> : 'You have no prep for this position yet.'}
               </p>
