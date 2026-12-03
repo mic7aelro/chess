@@ -1,6 +1,7 @@
 'use client';
 
 import { create } from 'zustand';
+import { Chess } from 'chess.js';
 import type { AnalysisResult, MoveEval } from '@/types';
 import { streamReview, type ReviewProgress } from '@/lib/api';
 import { updateReviewAnalysis } from '@/lib/library';
@@ -8,7 +9,7 @@ import { START_FEN, sanToMove, tryMove } from '@/lib/chess';
 
 export interface Frame { fen: string; san: string; from: string; to: string; uci: string }
 
-export type View = 'review' | 'play' | 'library' | 'repertoire';
+export type View = 'review' | 'play' | 'games' | 'library' | 'repertoire';
 
 interface ReviewState {
   view: View;
@@ -49,6 +50,11 @@ interface ReviewState {
   setReviewId: (id: string | null) => void;
   review: (pgn?: string) => Promise<void>;
   cancelReview: () => void;
+  /**
+   * Open a game from outside the library (PGN or FEN). `review` runs Stockfish on it, otherwise it is
+   * loaded for stepping through. Returns an error message when the text can't be read.
+   */
+  openPgn: (text: string, opts?: { review?: boolean; flipped?: boolean }) => string | null;
 }
 
 let reviewAbort: AbortController | null = null;
@@ -201,6 +207,48 @@ export const useReview = create<ReviewState>((set, get) => ({
     reviewAbort?.abort();
     reviewAbort = null;
     set({ running: false, progress: null });
+  },
+
+  openPgn: (raw, { review = false, flipped } = {}) => {
+    const text = raw.trim();
+    if (!text) return 'Nothing to open.';
+    const empty = { white: { accuracy: 0, elo: 0 }, black: { accuracy: 0, elo: 0 }, initial_lines: [] };
+    const parts = text.split(/\s+/);
+    if (parts.length >= 4 && parts[0].split('/').length === 8) {
+      try {
+        const fen = new Chess(text).fen();
+        get().cancelReview();
+        get().load({ headers: {}, starting_fen: fen, moves: [], ...empty }, { pgn: '', quick: true });
+        if (flipped != null) set({ flipped });
+        return null;
+      } catch { return 'That FEN isn’t a legal position.'; }
+    }
+    let chess: Chess;
+    try {
+      chess = new Chess();
+      // chess.js rejects back-to-back comments (Lichess annotations); they don't matter for the moves.
+      chess.loadPgn(text.replace(/\{[^}]*\}/g, ' ').replace(/^;.*$/gm, ''));
+    } catch {
+      return 'Couldn’t read that PGN.';
+    }
+    const history = chess.history({ verbose: true });
+    if (!history.length) return 'No moves found in that PGN.';
+    // A game from outside must never overwrite the analysis of a library game that was open before.
+    set({ reviewId: null, ...(flipped != null ? { flipped } : {}) });
+    if (review) {
+      get().review(text);
+      return null;
+    }
+    get().cancelReview();
+    const moves: MoveEval[] = history.map((m, i) => ({
+      ply: i + 1, san: m.san, uci: m.lan, from_sq: m.from, to_sq: m.to, eval: 0, cp_loss: 0,
+      classification: null, is_book: false, fen: m.after, top_lines: [], alt_lines: [],
+    }));
+    get().load(
+      { headers: chess.getHeaders() as Record<string, string>, starting_fen: history[0].before, moves, ...empty },
+      { pgn: text, quick: true },
+    );
+    return null;
   },
 }));
 
