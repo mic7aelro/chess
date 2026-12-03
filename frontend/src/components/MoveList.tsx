@@ -46,8 +46,15 @@ function MoveListImpl({ moves, startFen, cursor, exploring, onSelect, branch, br
   }, [moves, startFen]);
 
   useEffect(() => {
+    // Scroll only the list's own box. scrollIntoView would also scroll the page, which on a phone
+    // (board above, panel below) drags the board and its arrows off screen on every move.
     const el = ref.current?.querySelector<HTMLElement>('[aria-current="true"]');
-    el?.scrollIntoView({ block: 'nearest' });
+    const box = ref.current?.parentElement;
+    if (!el || !box || box.scrollHeight <= box.clientHeight) return;
+    const top = el.getBoundingClientRect().top - box.getBoundingClientRect().top;
+    const bottom = top + el.offsetHeight;
+    if (top < 0) box.scrollTop += top;
+    else if (bottom > box.clientHeight) box.scrollTop += bottom - box.clientHeight;
   }, [cursor, branchIdx, exploring]);
 
   const active = exploring ? -1 : cursor;

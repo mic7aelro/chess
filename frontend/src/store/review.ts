@@ -4,8 +4,10 @@ import { create } from 'zustand';
 import { Chess } from 'chess.js';
 import type { AnalysisResult, MoveEval } from '@/types';
 import { streamReview } from '@/lib/api';
-import { reviewGame, type ReviewProgress } from '@/lib/engine/review';
+import { REVIEW_DEPTH, reviewGame, type ReviewProgress } from '@/lib/engine/review';
 import { EngineError } from '@/lib/engine/uci';
+import { resetPool } from '@/lib/engine/engines';
+import { openPending, readPending, startSession, type ReviewSession } from '@/lib/engine/background';
 import { canRunLocally, engineFlavor } from '@/store/engine';
 import { updateReviewAnalysis } from '@/lib/library';
 import { START_FEN, sanToMove, tryMove } from '@/lib/chess';
@@ -53,6 +55,8 @@ interface ReviewState {
   setReviewId: (id: string | null) => void;
   review: (pgn?: string) => Promise<void>;
   cancelReview: () => void;
+  /** Pick up a review that was interrupted (iOS reloaded the tab while it was in the background). */
+  resumeReview: () => void;
   /**
    * Open a game from outside the library (PGN or FEN). `review` runs Stockfish on it, otherwise it is
    * loaded for stepping through. Returns an error message when the text can't be read.
@@ -214,15 +218,52 @@ export const useReview = create<ReviewState>((set, get) => ({
         ? { result: preview, quickLoaded: true, cursor: 0, branch: null, branchIdx: -1, animate: false }
         : {}),
     });
+    let session: ReviewSession | null = null;
     try {
-      const opts = { signal: controller.signal, onProgress: (progress: ReviewProgress) => set({ progress }) };
-      // Stockfish on this device; the server only if the engine can't load here.
-      const result = canRunLocally()
-        ? await reviewGame(pgn, { ...opts, flavor: engineFlavor() }).catch((e) => {
-          if (e instanceof EngineError && !controller.signal.aborted) return streamReview(pgn, opts);
-          throw e;
-        })
-        : await streamReview(pgn, opts);
+      // Progress can come from the device and from the server (after a hand-off): show whichever is further.
+      const onProgress = (p: ReviewProgress) => set((s) => (
+        s.progress && s.progress.total === p.total && s.progress.analyzed > p.analyzed ? {} : { progress: p }
+      ));
+      const opts = { signal: controller.signal, onProgress };
+      let result: AnalysisResult;
+      if (canRunLocally()) {
+        // Stockfish on this device; the server only if the engine can't load here.
+        const saved = readPending();
+        const pending = openPending(pgn, {
+          flavor: saved?.pgn === pgn ? saved.flavor : engineFlavor(),
+          depth: REVIEW_DEPTH,
+          reviewId: get().reviewId,
+          flipped: get().flipped,
+        });
+        session = startSession(pending, {
+          onServerProgress: (analyzed, total) => onProgress({ analyzed, total }),
+          onStall: () => {
+            if (reviewAbort !== controller) return;
+            controller.abort('restart');
+            resetPool();
+            get().review(pgn);
+          },
+        });
+        const engineAbort = new AbortController();
+        const stopEngine = () => engineAbort.abort();
+        controller.signal.addEventListener('abort', stopEngine);
+        const local = reviewGame(pgn, {
+          signal: engineAbort.signal, onProgress, flavor: pending.flavor,
+          known: session.known, onResult: session.onResult,
+        });
+        local.catch(() => {});
+        try {
+          result = await Promise.race([local, session.serverResult]);
+        } catch (e) {
+          if (!(e instanceof EngineError) || controller.signal.aborted) throw e;
+          result = await streamReview(pgn, opts);
+        } finally {
+          engineAbort.abort(); // the server finished first: stop the device's engines
+          controller.signal.removeEventListener('abort', stopEngine);
+        }
+      } else {
+        result = await streamReview(pgn, opts);
+      }
       if (controller.signal.aborted) return;
       const reviewId = get().reviewId;
       // Keep the user's place if they were stepping through this game while it was reviewed.
@@ -234,6 +275,7 @@ export const useReview = create<ReviewState>((set, get) => ({
       if (controller.signal.aborted) return;
       set({ error: e instanceof Error ? e.message : 'Analysis failed' });
     } finally {
+      session?.end(controller.signal.reason === 'restart');
       if (reviewAbort === controller) {
         reviewAbort = null;
         set({ running: false, progress: null });
@@ -245,6 +287,13 @@ export const useReview = create<ReviewState>((set, get) => ({
     reviewAbort?.abort();
     reviewAbort = null;
     set({ running: false, progress: null });
+  },
+
+  resumeReview: () => {
+    const p = readPending();
+    if (!p || get().running || !canRunLocally()) return;
+    set({ reviewId: p.reviewId, flipped: p.flipped });
+    get().review(p.pgn);
   },
 
   openPgn: (raw, { review = false, flipped } = {}) => {

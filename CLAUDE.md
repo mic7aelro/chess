@@ -32,7 +32,7 @@ chess/
 │   ├── db.py                    # Motor/MongoDB client (lazy singleton)
 │   ├── requirements.txt
 │   ├── routers/
-│   │   ├── analysis.py          # /api/analysis/ — batch, streaming SSE, eval, best-move, opening
+│   │   ├── analysis.py          # /api/analysis/ — batch, streaming SSE, background jobs, eval, best-move, opening
 │   │   └── library.py           # /library/ — folders + games CRUD
 │   └── services/
 │       ├── engine.py            # Stockfish pool, live analysis, review pipeline
@@ -88,6 +88,7 @@ chess/
 - **Opening detection** — Lichess Masters → Lichess general DB fallback; book moves marked, excluded from accuracy
 - **SSE streaming** — `/api/analysis/stream` streams progress events then final result
 - **Stockfish 19 on the device** — reviews, live lines and play run in the browser (WASM workers): Lite (2 MB, bundled, default) or full strength (99 MB from unpkg, cached in Cache Storage). The review pool is cores−2 single-thread workers (3 max for full). Falls back to the server endpoints only if the engine can't load
+- **Reviews survive the phone going to the background** — `lib/engine/background.ts`: Wake Lock while a review runs; every searched position saved to localStorage (`pending-review`) so a review resumes where it stopped, also after iOS reloads the tab (`resumeReview` on mount); when the page is hidden on a touch device it hands the game to the server (`POST /api/analysis/jobs`, a text/plain beacon with a client-chosen id) and on return polls `GET /jobs/{id}` — whichever finishes first wins, the other is cancelled; workers that don't answer 8 s after return are restarted
 - **Server engine (fallback)** — `/api/analysis/stream`, `GET /api/analysis/live?fen=`, `/api/analysis/best-move`; `GET /api/analysis/book?fen=` tells in-browser reviews whether a position is still theory (uses `LICHESS_TOKEN`; the browser falls back to Lichess masters, and offline there is no book)
 - **Tablebase probe** — `/api/analysis/tablebase` proxies Lichess Syzygy (≤7 pieces); shown inline with DTM/DTZ
 - **Move explanations + lines** — each reviewed move keeps the engine's best two lines (`top_lines`) and the played move's continuation (`played_line`); the verdict shows a plain-language explanation built only from those lines (`lib/analysis/explain.ts`: material won/lost vs the best line, mates, what the better move achieves — material claims must agree with the eval) and clickable Best / Played / Also lines

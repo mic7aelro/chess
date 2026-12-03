@@ -53,14 +53,17 @@ export function ReviewPanel() {
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3 md:overflow-hidden">
         <LiveLines fen={display.fen} />
 
-        {s.running && <ProgressCard />}
+        {/* On phones the panel sits below the board: progress and the verdict come before the engine lines. */}
+        {s.running && <div className="max-md:-order-1"><ProgressCard /></div>}
 
         {!s.running && !hasGame && <ImportCard />}
 
         {analysed && !display.exploring && (
-          s.cursor === 0
-            ? <ReviewSummary result={s.result!} onJump={jumpTo} />
-            : display.move && <Verdict move={display.move} cursor={s.cursor} fenBefore={s.cursor > 1 ? s.result!.moves[s.cursor - 2].fen : s.result!.starting_fen} />
+          <div className="max-md:-order-1">
+            {s.cursor === 0
+              ? <ReviewSummary result={s.result!} onJump={jumpTo} />
+              : display.move && <Verdict move={display.move} cursor={s.cursor} fenBefore={s.cursor > 1 ? s.result!.moves[s.cursor - 2].fen : s.result!.starting_fen} />}
+          </div>
         )}
 
         {analysed && (
@@ -220,7 +223,12 @@ function ProgressCard() {
           ? <div className="h-full rounded-full bg-fg-0 transition-[width] duration-200" style={{ width: `${pct}%` }} />
           : <div className="sheen absolute inset-y-0 w-1/3 rounded-full bg-fg-2" />}
       </div>
-      <button type="button" className="btn btn-ghost btn-sm self-end" onClick={cancel}>Cancel</button>
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-[11.5px] leading-snug text-fg-3 md:hidden">
+          Fine to switch apps: the server carries on, or the review picks up here when you’re back.
+        </p>
+        <button type="button" className="btn btn-ghost btn-sm ml-auto shrink-0" onClick={cancel}>Cancel</button>
+      </div>
     </div>
   );
 }

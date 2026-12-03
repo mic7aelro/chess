@@ -58,6 +58,42 @@ export async function streamReview(
   return result;
 }
 
+export interface ServerJob {
+  status: 'running' | 'done' | 'error' | 'cancelled';
+  analyzed: number;
+  total: number;
+  result?: AnalysisResult | null;
+  error?: string | null;
+}
+
+/**
+ * Ask the server to review a game in the background (the page is about to be frozen). Sent as a
+ * beacon in text/plain, which needs no CORS preflight and outlives the page. False if it couldn't be queued.
+ */
+export function startServerJob(id: string, pgn: string): boolean {
+  const body = JSON.stringify({ id, pgn });
+  const url = `${API}/api/analysis/jobs`;
+  try {
+    if (navigator.sendBeacon?.(url, new Blob([body], { type: 'text/plain' }))) return true;
+    fetch(url, { method: 'POST', body, keepalive: true, headers: { 'Content-Type': 'text/plain' } }).catch(() => {});
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The job's state, or null when the server doesn't know it (never arrived, or the server restarted). */
+export async function getServerJob(id: string): Promise<ServerJob | null> {
+  const res = await fetch(`${API}/api/analysis/jobs/${encodeURIComponent(id)}`, { cache: 'no-store' });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`job ${res.status}`);
+  return res.json();
+}
+
+export function cancelServerJob(id: string) {
+  fetch(`${API}/api/analysis/jobs/${encodeURIComponent(id)}`, { method: 'DELETE', keepalive: true }).catch(() => {});
+}
+
 export interface LiveUpdate { depth: number; eval: number; lines: TopLine[]; done: boolean }
 
 /** Live engine lines for one position; one callback per completed depth. */

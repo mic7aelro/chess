@@ -44,7 +44,10 @@ function App() {
   const view = useReview((s) => s.view);
   const setView = useReview((s) => s.setView);
   useKeyboard(view);
-  useEffect(() => { useEngineSettings.persist.rehydrate(); }, []);
+  useEffect(() => {
+    // Engine choice first, then any review the phone interrupted (iOS reloads tabs it froze in the background).
+    Promise.resolve(useEngineSettings.persist.rehydrate()).finally(() => useReview.getState().resumeReview());
+  }, []);
 
   return (
     <div className="flex h-dvh flex-col bg-bg-0 md:flex-row">

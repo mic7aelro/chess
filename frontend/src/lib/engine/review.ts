@@ -44,7 +44,15 @@ function playedLine(san: string, uci: string, fenAfter: string, reply: UciLine |
 
 export async function reviewGame(
   pgn: string,
-  opts: { flavor: EngineFlavor; signal?: AbortSignal; onProgress?: (p: ReviewProgress) => void },
+  opts: {
+    flavor: EngineFlavor;
+    signal?: AbortSignal;
+    onProgress?: (p: ReviewProgress) => void;
+    /** Positions already searched (same flavor and depth) by an earlier, interrupted run of this review. */
+    known?: ReadonlyMap<string, SearchResult>;
+    /** Each position as its search finishes, so an interrupted review can pick up from here. */
+    onResult?: (fen: string, result: SearchResult) => void;
+  },
 ): Promise<AnalysisResult> {
   const t0 = performance.now();
   const { headers, history } = parseGame(pgn);
@@ -53,19 +61,25 @@ export async function reviewGame(
   const terminal = boards.map(terminalScore);
   const total = fens.length;
 
-  let analyzed = 0;
+  const known = fens.map((f) => opts.known?.get(f) ?? null);
+  let analyzed = known.filter(Boolean).length;
   opts.onProgress?.({ analyzed, total });
-  const [infos, book] = await Promise.all([
-    searchAll(fens.map((f, i) => (terminal[i] == null ? f : null)), {
+  const [searched, book] = await Promise.all([
+    searchAll(fens.map((f, i) => (terminal[i] == null && !known[i] ? f : null)), {
       flavor: opts.flavor,
       depth: REVIEW_DEPTH,
       multipv: 2,
       signal: opts.signal,
-      onDone: () => opts.onProgress?.({ analyzed: ++analyzed, total }),
+      onDone: (i, result) => {
+        if (known[i]) return;
+        if (result) opts.onResult?.(fens[i], result);
+        opts.onProgress?.({ analyzed: ++analyzed, total });
+      },
     }),
     collectBook(fens, opts.signal),
   ]);
   if (opts.signal?.aborted) throw new DOMException('Review cancelled', 'AbortError');
+  const infos = searched.map((r, i) => known[i] ?? r);
 
   const lines = (i: number) => (infos[i] as SearchResult | null)?.lines ?? [];
   const scores = fens.map((_, i) => terminal[i] ?? lines(i)[0]?.score ?? 0);

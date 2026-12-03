@@ -6,7 +6,9 @@ import type { Arrow } from 'react-chessboard';
 import { BoardArea, type PlayerInfo } from '@/components/BoardArea';
 import { selectDisplay, useReview } from '@/store/review';
 import { useLive, useLiveEngine } from '@/store/live';
-import { BAD, whiteToMove } from '@/lib/chess';
+import { BAD, CLASSIFICATION_LABEL, whiteToMove } from '@/lib/chess';
+import { CLASSIFICATION_COLOR, ClassificationIcon } from '@/components/ClassificationIcon';
+import type { AnalysisResult } from '@/types';
 
 const BEST_ARROW = 'rgb(110 190 90 / 0.9)';
 const ENGINE_ARROW = 'rgb(90 150 255 / 0.75)';
@@ -49,10 +51,11 @@ export function ReviewBoard() {
   const { top, bottom } = useMemo(() => {
     const h = s.result?.headers ?? {};
     const wtm = whiteToMove(display.fen);
-    const white: PlayerInfo = { name: h.White && h.White !== '?' ? h.White : 'White', elo: h.WhiteElo !== '?' ? h.WhiteElo : undefined, active: wtm };
-    const black: PlayerInfo = { name: h.Black && h.Black !== '?' ? h.Black : 'Black', elo: h.BlackElo !== '?' ? h.BlackElo : undefined, active: !wtm };
+    const stats = analysed ? s.result! : null;
+    const white: PlayerInfo = { name: h.White && h.White !== '?' ? h.White : 'White', elo: h.WhiteElo !== '?' ? h.WhiteElo : undefined, active: wtm, note: stats && <GameStats side={stats.white} /> };
+    const black: PlayerInfo = { name: h.Black && h.Black !== '?' ? h.Black : 'Black', elo: h.BlackElo !== '?' ? h.BlackElo : undefined, active: !wtm, note: stats && <GameStats side={stats.black} /> };
     return s.flipped ? { top: white, bottom: black } : { top: black, bottom: white };
-  }, [s.result, s.flipped, display.fen]);
+  }, [s.result, s.flipped, display.fen, analysed]);
 
   const maxCursor = moves.length;
   const exploring = display.exploring;
@@ -71,8 +74,26 @@ export function ReviewBoard() {
     if (exploring) return <span>Side line · <span className="kbd">Esc</span> back to the game</span>;
     const named = [...moves.slice(0, s.cursor)].reverse().find((m) => m.opening_name);
     const op = named ?? (s.cursor > 0 && s.result?.opening ? { opening_name: s.result.opening.name, opening_eco: s.result.opening.eco } : null);
-    return op?.opening_name ? <span><span className="font-mono text-fg-3">{op.opening_eco}</span> {op.opening_name}</span> : null;
-  }, [exploring, moves, s.cursor, s.result]);
+    const opening = op?.opening_name ? <span><span className="font-mono text-fg-3">{op.opening_eco}</span> {op.opening_name}</span> : null;
+    // Phones: the verdict card is below the board, out of sight, so name the move's class right here.
+    const m = analysed ? display.move : null;
+    const cls = m?.classification;
+    if (!m || !cls || cls === 'book') return opening;
+    return (
+      <>
+        <span className="inline-flex max-w-full items-center gap-1.5 align-middle md:hidden">
+          <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full" style={{ backgroundColor: CLASSIFICATION_COLOR[cls] }}>
+            <ClassificationIcon classification={cls} size={11} color="#fff" />
+          </span>
+          <span className="truncate text-[13px]">
+            <span className="font-mono font-semibold text-fg-0">{m.san}</span>{' '}
+            <span className="font-semibold" style={{ color: CLASSIFICATION_COLOR[cls] }}>{CLASSIFICATION_LABEL[cls]}</span>
+          </span>
+        </span>
+        {opening && <span className="max-md:hidden">{opening}</span>}
+      </>
+    );
+  }, [exploring, moves, s.cursor, s.result, analysed, display.move]);
 
   return (
     <BoardArea
@@ -90,5 +111,17 @@ export function ReviewBoard() {
       onFlip={actions.flip}
       footer={footer}
     />
+  );
+}
+
+/** Accuracy and the rating the side played like, beside each player's name once the game is reviewed. */
+function GameStats({ side }: { side: AnalysisResult['white'] }) {
+  return (
+    <span className="tnum" title={`Accuracy ${side.accuracy.toFixed(1)}% · played like ${side.elo}`}>
+      <span className="font-semibold text-fg-0">{side.accuracy.toFixed(1)}%</span>
+      <span className="text-fg-3"> · </span>
+      <span className="text-fg-1">{side.elo}</span>
+      <span className="text-fg-3"> elo</span>
+    </span>
   );
 }
