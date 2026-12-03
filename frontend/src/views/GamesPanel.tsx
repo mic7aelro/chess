@@ -19,6 +19,7 @@ import {
   type BroadcastGame,
   type ChessComGame,
 } from '@/lib/sources';
+import { networkError, useOnline } from '@/lib/online';
 
 type Tab = 'wc' | 'chesscom';
 const TAB_KEY = 'games-tab';
@@ -76,17 +77,20 @@ function WorldChampionship() {
       setError(null);
     } catch (e) {
       if (signal?.aborted) return;
-      setError(e instanceof Error ? e.message : 'Could not reach Lichess');
+      setError(networkError(e, 'The World Championship games come from Lichess, so this', 'Could not reach Lichess'));
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
   }, []);
 
+  // Load on open, and again when the connection comes back.
+  const online = useOnline();
   useEffect(() => {
+    if (!online) return;
     const controller = new AbortController();
     load(controller.signal);
     return () => controller.abort();
-  }, [load]);
+  }, [load, online]);
 
   // Keep a live game's moves fresh while it is being played.
   const live = data?.games.some((g) => g.ongoing) ?? false;
@@ -114,7 +118,9 @@ function WorldChampionship() {
   if (!data) {
     return (
       <div className="p-3">
-        {error
+        {!online
+          ? <ErrorNote message="You’re offline. The World Championship games come from Lichess, so this needs a connection." />
+          : error
           ? <ErrorNote message={error} onRetry={() => load()} />
           : <p className="px-3 py-8 text-center text-[13px] text-fg-3">Loading the match from Lichess…</p>}
       </div>
@@ -274,7 +280,7 @@ function ChessCom() {
     try {
       setGames(await fetchMonth(m, controller.signal));
     } catch (e) {
-      if (!controller.signal.aborted) setError(e instanceof Error ? e.message : 'Could not reach chess.com');
+      if (!controller.signal.aborted) setError(networkError(e, 'Loading chess.com games', 'Could not reach chess.com'));
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }
@@ -299,7 +305,7 @@ function ChessCom() {
       else setLoading(false);
     } catch (e) {
       if (controller.signal.aborted) return;
-      setError(e instanceof Error ? e.message : 'Could not reach chess.com');
+      setError(networkError(e, 'Loading chess.com games', 'Could not reach chess.com'));
       setLoading(false);
     }
   }, [loadMonth]);

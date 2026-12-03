@@ -92,6 +92,7 @@ chess/
 - **Tablebase probe** — `/api/analysis/tablebase` proxies Lichess Syzygy (≤7 pieces); shown inline with DTM/DTZ
 - **Side lines** — drag pieces, click an engine line, or "Best: …" on a mistake to branch; Esc to return
 - **Live engine** — one SSE stream per position (debounced 90 ms, aborted on navigation)
+- **Installable, works offline (PWA)** — `app/manifest.ts`, icons in `public/icons` + `app/icon.svg` / `app/apple-icon.png`, hand-written service worker `public/sw.js` (registered in production only by `components/ServiceWorker.tsx`; dev unregisters it). Caches the page, every `/_next/static` asset and the Lite engine; reviews, play and live lines work offline, the library, Games tab and opening book need a connection. Bump `VERSION` in sw.js to drop old caches
 - **Library** — save/load games with folder organisation, stored in MongoDB Atlas
 - **Free play mode** — play from start position, then hit Review to analyse
 - **World Championship 2026** — Games view loads Gukesh–Sindarov live from the Lichess broadcast (`WORLD_CHAMPIONSHIP.tourId` in `lib/sources.ts`), shows the match score, polls every 60 s while a game is live; one click reviews a game
