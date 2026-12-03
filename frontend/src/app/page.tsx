@@ -2,7 +2,7 @@
 
 import { useEffect } from 'react';
 import dynamic from 'next/dynamic';
-import { BookOpen, Globe, Library, ScrollText, Swords } from 'lucide-react';
+import { BookOpen, ChessKnight, Globe, Library, ScrollText, Swords } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { ToastProvider, useToast } from '@/components/Toast';
 import { LibraryPanel } from '@/components/LibraryPanel';
@@ -15,6 +15,8 @@ import { GamesPanel } from '@/views/GamesPanel';
 import { useReview, type View } from '@/store/review';
 import { usePlay } from '@/store/play';
 import { useEngineSettings } from '@/store/engine';
+import { useOnline } from '@/lib/online';
+import { WifiOff } from 'lucide-react';
 import type { SavedReview } from '@/lib/library';
 
 const RepertoirePanel = dynamic(() => import('@/components/RepertoirePanel').then((m) => m.RepertoirePanel), {
@@ -48,7 +50,9 @@ function App() {
     <div className="flex h-dvh flex-col bg-bg-0 md:flex-row">
       {/* Desktop rail */}
       <nav aria-label="Main" className="hidden w-[var(--rail-w)] shrink-0 flex-col items-center gap-1 border-r border-line bg-bg-1 py-3 md:flex">
-        <div className="mb-3 flex h-9 w-9 items-center justify-center rounded-[var(--r-sm)] bg-fg-0 text-[18px] leading-none text-bg-0" aria-hidden>♞</div>
+        <div className="mb-3 flex h-9 w-9 items-center justify-center rounded-[var(--r-sm)] bg-fg-0 text-bg-0" aria-hidden>
+          <ChessKnight size={20} strokeWidth={1.75} />
+        </div>
         {NAV.map(({ view: v, label, icon: Icon }) => (
           <button
             key={v}
@@ -61,6 +65,7 @@ function App() {
             <span className="text-[10px] font-medium">{label}</span>
           </button>
         ))}
+        <OfflineMark />
       </nav>
 
       <main className="min-h-0 flex-1 overflow-y-auto pb-16 md:overflow-hidden md:pb-0">
@@ -89,6 +94,18 @@ function App() {
           </button>
         ))}
       </nav>
+    </div>
+  );
+}
+
+/** Bottom of the rail: shown only without a connection. Reviews keep working (the engine is local). */
+function OfflineMark() {
+  const online = useOnline();
+  if (online) return null;
+  return (
+    <div className="mt-auto flex w-12 flex-col items-center gap-1 py-2 text-fg-3" title="Offline: reviews and the engine still work; the library and Games need a connection.">
+      <WifiOff size={18} strokeWidth={1.75} />
+      <span className="text-[10px] font-medium">Offline</span>
     </div>
   );
 }

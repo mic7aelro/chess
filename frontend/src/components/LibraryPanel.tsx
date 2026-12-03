@@ -14,6 +14,7 @@ import {
   type SavedReview,
 } from '@/lib/library';
 import { Dialog } from './Dialog';
+import { networkError } from '@/lib/online';
 
 interface Props {
   onOpen: (review: SavedReview) => void;
@@ -44,7 +45,7 @@ export function LibraryPanel({ onOpen, onRerun, refreshKey, activeId }: Props) {
       setReviews(r);
       setError(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not load the library');
+      setError(networkError(e, 'The library is stored online, so it', 'Could not load the library'));
     } finally {
       setLoading(false);
     }
@@ -78,7 +79,7 @@ export function LibraryPanel({ onOpen, onRerun, refreshKey, activeId }: Props) {
     try {
       onOpen(await getReview(review.id));
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not open game');
+      setError(networkError(e, 'Opening a saved game', 'Could not open game'));
     } finally {
       setOpening(null);
     }
