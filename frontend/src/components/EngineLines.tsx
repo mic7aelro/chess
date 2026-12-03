@@ -5,6 +5,10 @@ import { ChevronDown } from 'lucide-react';
 import { defaultPieces } from 'react-chessboard';
 import type { TopLine } from '@/types';
 import { formatEval } from '@/lib/chess';
+import { useLive } from '@/store/live';
+import { useEngineSettings } from '@/store/engine';
+import { EngineSwitch } from './EngineSwitch';
+import { useEngineDownload } from '@/lib/engine/assets';
 
 interface Props {
   lines: TopLine[];
@@ -80,17 +84,26 @@ const LineRow = memo(function LineRow({ line, isWhiteToMove, onPlay }: { line: T
   );
 });
 
+function EngineStatus({ error, depth, searching }: Pick<Props, 'error' | 'depth' | 'searching'>) {
+  const loading = useLive((l) => l.loadingEngine);
+  const full = useEngineSettings((s) => s.flavor === 'full');
+  const download = useEngineDownload((d) => d.progress);
+  const text = error ? 'offline'
+    : download != null ? `downloading ${Math.round(download * 100)}%`
+      : loading ? (full ? 'starting engine…' : 'loading engine…')
+      : depth != null ? `depth ${depth}` : searching ? 'starting…' : '';
+  return <span className="tnum font-mono text-[11px] text-fg-2">{text}</span>;
+}
+
 function EngineLinesImpl({ lines, isWhiteToMove, depth, searching, error, rows = 3, onPlayLine }: Props) {
   return (
-    <div className="card overflow-hidden">
+    <div className="card">
       <div className="flex h-9 items-center justify-between border-b border-line px-3">
-        <span className="flex items-center gap-2 text-[12px] font-semibold text-fg-1">
+        <span className="flex items-center gap-1.5">
           <span className={`h-1.5 w-1.5 rounded-full ${error ? 'bg-neg' : searching ? 'pulse-dot bg-pos' : 'bg-fg-3'}`} />
-          Stockfish
+          <EngineSwitch />
         </span>
-        <span className="tnum font-mono text-[11px] text-fg-2">
-          {error ? 'offline' : depth != null ? `depth ${depth}` : searching ? 'starting…' : ''}
-        </span>
+        <EngineStatus error={error} depth={depth} searching={searching} />
       </div>
       <div className="divide-y divide-[var(--line)]">
         {lines.length > 0

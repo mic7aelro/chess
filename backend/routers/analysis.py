@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from services.engine import (
     analyse_game,
     best_move,
+    book_lookup,
     eval_position,
     get_opening,
     live_analysis,
@@ -130,6 +131,12 @@ async def eval_fen(body: FenRequest):
 @router.post("/opening")
 def opening(body: FenRequest):
     return get_opening(_validate_fen(body.fen))
+
+
+@router.get("/book")
+def book(fen: str = Query(...)):
+    """Whether a position is still opening theory (Lichess masters, then the rated DB)."""
+    return book_lookup(_validate_fen(fen))
 
 
 @router.post("/best-move")

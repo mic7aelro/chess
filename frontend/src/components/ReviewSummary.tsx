@@ -72,6 +72,12 @@ function ReviewSummaryImpl({ result, onJump }: { result: AnalysisResult; onJump?
           );
         })}
       </div>
+      {(result.engine || result.depth) && (
+        <p className="tnum border-t border-line px-4 py-2 text-[11.5px] text-fg-3">
+          {[result.engine ?? 'Stockfish (server)', result.depth ? `depth ${result.depth}` : null,
+            result.duration_ms ? `${(result.duration_ms / 1000).toFixed(1)} s` : null].filter(Boolean).join(' · ')}
+        </p>
+      )}
     </div>
   );
 }

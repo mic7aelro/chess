@@ -313,6 +313,12 @@ def get_opening(fen: str) -> dict:
     return info or {}
 
 
+def book_lookup(fen: str) -> dict:
+    """{'in_theory': bool, 'name'?, 'eco'?} — used by the in-browser review for book moves."""
+    in_theory, info = _fetch_opening(fen)
+    return {"in_theory": in_theory, **(info or {})}
+
+
 # ---------------------------------------------------------------------------
 # Game review
 # ---------------------------------------------------------------------------

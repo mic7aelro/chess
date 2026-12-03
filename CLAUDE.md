@@ -17,7 +17,7 @@ Mercury is a chess game analysis tool that analyses games move-by-move using Sto
 | Frontend | Next.js 16, React 19, TypeScript, Tailwind CSS 4, zustand, react-chessboard, chess.js, lucide-react |
 | Backend  | Python 3.12+, FastAPI 0.115, Uvicorn, python-chess, Motor (async MongoDB), python-dotenv, requests |
 | Database | MongoDB Atlas — `chess` DB with `folders`, `games`, `analyses`, `repertoire` collections |
-| Engine   | Stockfish via UCI (python-chess bridge) |
+| Engine   | Stockfish 19 WebAssembly in the browser (Web Workers, `public/stockfish`); server Stockfish via python-chess as fallback |
 | Openings | Lichess Explorer API (Masters + general DB, optional `LICHESS_TOKEN`) |
 | Hosting  | Vercel (frontend) · Railway (backend) |
 
@@ -36,7 +36,7 @@ chess/
 │   │   └── library.py           # /library/ — folders + games CRUD
 │   └── services/
 │       ├── engine.py            # Stockfish pool, live analysis, review pipeline
-│       └── classify.py          # Classification, SEE sacrifice detection, accuracy (tested in backend/tests)
+│       └── classify.py          # Classification, sacrifice detection, accuracy (mirrors frontend/src/lib/analysis/classify.ts)
 ├── docs/
 │   ├── TODO.md                  # Roadmap and backlog
 │   ├── FRONTEND_SPEC.md
@@ -63,6 +63,8 @@ chess/
 │   │   │   ├── api.ts           # SSE client (review + live), engine/opening/tablebase calls
 │   │   │   ├── chess.ts         # FEN/SAN helpers, eval formatting, classification labels
 │   │   │   ├── sources.ts       # Browser-side fetches: Lichess broadcast (World Championship), chess.com archives
+│   │   │   ├── analysis/        # classify.ts (+ .test.ts, vitest) — port of backend classify.py
+│   │   │   └── engine/          # uci.ts (Stockfish worker), engines.ts (review pool, live/play), review.ts, live.ts, book.ts, assets.ts
 │   │   │   └── library.ts       # Library + repertoire endpoints
 │   │   └── types/
 │   │       └── index.ts         # Shared TypeScript interfaces
@@ -85,8 +87,8 @@ chess/
 - **Elo estimation** — interpolated across fixed breakpoints from accuracy %
 - **Opening detection** — Lichess Masters → Lichess general DB fallback; book moves marked, excluded from accuracy
 - **SSE streaming** — `/api/analysis/stream` streams progress events then final result
-- **Live analysis** — `GET /api/analysis/live?fen=` streams engine lines per depth (SSE); a newer request or a disconnect stops the search
-- **Best move endpoint** — `/api/analysis/best-move` for play-vs-engine
+- **Stockfish 19 on the device** — reviews, live lines and play run in the browser (WASM workers): Lite (2 MB, bundled, default) or full strength (99 MB from unpkg, cached in Cache Storage). The review pool is cores−2 single-thread workers (3 max for full). Falls back to the server endpoints only if the engine can't load
+- **Server engine (fallback)** — `/api/analysis/stream`, `GET /api/analysis/live?fen=`, `/api/analysis/best-move`; `GET /api/analysis/book?fen=` tells in-browser reviews whether a position is still theory (uses `LICHESS_TOKEN`; the browser falls back to Lichess masters, and offline there is no book)
 - **Tablebase probe** — `/api/analysis/tablebase` proxies Lichess Syzygy (≤7 pieces); shown inline with DTM/DTZ
 - **Side lines** — drag pieces, click an engine line, or "Best: …" on a mistake to branch; Esc to return
 - **Live engine** — one SSE stream per position (debounced 90 ms, aborted on navigation)
@@ -99,7 +101,12 @@ chess/
 
 ## Backend: Key Implementation Details
 
-### Engine (`services/engine.py`)
+### In-browser engine (`frontend/src/lib/engine`)
+- `REVIEW_DEPTH = 18`, MultiPV 2, `ucinewgame` per position (deterministic), same pipeline as `analyse_game`
+- Classification lives in `lib/analysis/classify.ts`; change it together with `backend/services/classify.py` and both test suites (`npm test`, `python -m unittest discover -s tests`)
+- Engine choice persisted in `store/engine.ts` (`engine-settings` in localStorage), picked from the engine-lines header
+
+### Server engine (`services/engine.py`, fallback)
 - `ANALYSIS_DEPTH = 18` — batch review depth; every position searched in parallel on `ENGINE_WORKERS` single-thread engines, hash cleared per position (deterministic)
 - `ENGINE_THREADS` (default cpus−1, max 12) — live-analysis threads, and the default for `ENGINE_WORKERS`
 - `ENGINE_HASH_MB = 256` (live engine), `WORKER_HASH_MB = 64` (per batch worker) — safe defaults; raise in backend/.env
