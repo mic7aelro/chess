@@ -11,23 +11,29 @@ export type Classification =
   | 'blunder';
 
 export interface TopLine {
-  san: string;       // first move (kept for alt-line display)
-  moves: string[];   // up to 17 SAN moves in the PV
-  eval: number;      // centipawns, White's perspective
+  san: string;       // first move
+  uci?: string;      // first move, UCI (live analysis)
+  moves: string[];   // SAN moves of the principal variation
+  eval: number;      // centipawns, White's perspective (±10000+n = mate in n)
 }
 
 export interface MoveEval {
   ply: number;
   san: string;
+  uci?: string;
   from_sq: string;
   to_sq: string;
-  eval: number;             // centipawns, White's perspective
+  eval: number;             // centipawns after the move, White's perspective
+  eval_before?: number;     // centipawns before the move (newer analyses)
   cp_loss: number;
-  classification: Classification;
+  /** null for quick-loaded (unanalysed) games */
+  classification: Classification | null;
+  best_san?: string | null; // engine's choice in the position before (newer analyses)
+  best_uci?: string | null;
   is_book: boolean;
-  opening_name?: string;
-  opening_eco?: string;
-  fen: string;
+  opening_name?: string | null;
+  opening_eco?: string | null;
+  fen: string;              // position after the move
   top_lines: TopLine[];
   alt_lines: TopLine[];
 }
@@ -53,7 +59,9 @@ export interface AnalysisResult {
   starting_fen: string;
   initial_lines: TopLine[];
   moves: MoveEval[];
-  opening?: { name: string; eco: string };
+  opening?: { name: string; eco: string } | null;
   white: PlayerStats;
   black: PlayerStats;
+  depth?: number;
+  duration_ms?: number;
 }

@@ -1,573 +1,527 @@
-import chess
-import chess.engine
-import chess.pgn
+"""Stockfish integration: batch game review, live position analysis, play-vs-engine.
+
+Batch review runs every position of the game in parallel across a persistent pool of
+single-threaded engines (hash cleared per position, so results are deterministic), then
+classifies the moves in order. Live analysis uses one multi-threaded engine whose search
+is replaced whenever a new position is requested, so scrolling through a game never
+queues stale work behind a lock.
+"""
+from __future__ import annotations
+
+import asyncio
 import io
-import math
+import logging
 import os
 import threading
 import urllib.parse
-from concurrent.futures import ThreadPoolExecutor
-from typing import Any
+from typing import Any, AsyncIterator, Awaitable, Callable
 
+import chess
+import chess.engine
+import chess.pgn
 import requests as _requests
 
-STOCKFISH_PATH  = os.environ.get("STOCKFISH_PATH", "stockfish")
-ANALYSIS_DEPTH   = 18                             # depth for batch game analysis (scoring + is_only_move)
-ANALYSIS_LIMIT   = chess.engine.Limit(depth=ANALYSIS_DEPTH)             # depth-only — deterministic scores
-SURPRISE_DEPTH   = chess.engine.Limit(depth=5)                          # shallow pass — deterministic, stays non-obvious
+from services import classify as cls
 
-# Tune these for your hardware:
-#   Threads — number of CPU threads Stockfish uses (leave 2–3 cores for OS)
-#   Hash    — transposition table size in MB (more = fewer re-lookups at depth)
-ENGINE_THREADS = int(os.environ.get("ENGINE_THREADS", "14"))  # Railway: 2 | M5 Pro: 14 | M2 Air: 6
-ENGINE_HASH_MB = int(os.environ.get("ENGINE_HASH_MB", "16384"))  # Railway: 256 | M5 Pro: 16384 | M2 Air: 2048
+log = logging.getLogger("engine")
+
+STOCKFISH_PATH = os.environ.get("STOCKFISH_PATH", "stockfish")
+ANALYSIS_DEPTH = int(os.environ.get("ANALYSIS_DEPTH", "18"))
+
+
+def _cpu_budget() -> int:
+    try:
+        return len(os.sched_getaffinity(0))  # type: ignore[attr-defined]  # Linux: respects cpusets
+    except AttributeError:
+        return os.cpu_count() or 2
+
+
+# Safe defaults: a container may report the host's CPU count, so ENGINE_THREADS (set in
+# production) caps everything when present. Override per machine in backend/.env.
+ENGINE_THREADS = int(os.environ.get("ENGINE_THREADS", str(max(1, min(_cpu_budget() - 1, 12)))))
+ENGINE_WORKERS = int(os.environ.get("ENGINE_WORKERS", str(ENGINE_THREADS)))   # batch review: parallel positions
+WORKER_HASH_MB = int(os.environ.get("WORKER_HASH_MB", "64"))                   # per batch worker
+ENGINE_HASH_MB = int(os.environ.get("ENGINE_HASH_MB", "256"))                  # live analysis engine
+LIVE_MAX_DEPTH = int(os.environ.get("LIVE_MAX_DEPTH", "24"))
+
 
 # ---------------------------------------------------------------------------
-# Persistent engine for interactive eval (avoids per-request startup cost)
+# Scores
 # ---------------------------------------------------------------------------
-_eval_engine: chess.engine.SimpleEngine | None = None
-_eval_lock = threading.Lock()
 
-def _get_eval_engine() -> chess.engine.SimpleEngine:
-    global _eval_engine
-    if _eval_engine is None:
-        _eval_engine = chess.engine.SimpleEngine.popen_uci(STOCKFISH_PATH)
-        _eval_engine.configure({"Threads": ENGINE_THREADS, "Hash": ENGINE_HASH_MB})
-    return _eval_engine
+def _normalise_score(score: chess.engine.PovScore, turn: chess.Color) -> int:
+    """Centipawns from `turn`'s POV; mate in n → 10000 + n, mated in n → -10000 - n."""
+    pov = score.pov(turn)
+    if pov.is_mate():
+        mate_in = pov.mate() or 0
+        return (cls.MATE_BASE + mate_in) if mate_in > 0 else (-cls.MATE_BASE + mate_in)
+    return pov.score() or 0
+
+
+def _terminal_score(board: chess.Board) -> int | None:
+    """Score for a finished game (side-to-move POV), or None if the game goes on."""
+    if board.is_checkmate():
+        return -cls.MATE_BASE
+    if board.is_stalemate() or board.is_insufficient_material():
+        return 0
+    return None
+
 
 # ---------------------------------------------------------------------------
-# Dedicated engine for play-vs-engine (separate from eval so skill level
-# changes don't bleed into interactive analysis lines)
+# Batch worker pool (async, persistent)
 # ---------------------------------------------------------------------------
-_play_engine: chess.engine.SimpleEngine | None = None
-_play_engine_skill: int = -1  # -1 = uninitialised / full strength
-_play_lock = threading.Lock()
 
-# Maps skill_level sent from the frontend to engine configuration.
-# UCI_Elo range on Stockfish is 1320–3190; for weaker play we use Skill Level 0
-# with a very short time limit which forces near-random moves.
-# Stockfish's UCI_Elo range is 1320–3190. For targets below 1320 we use
-# Skill Level (0 = ~1100) + a very short time budget so it can't correct blunders.
-_SKILL_CONFIG: dict[int, dict] = {
-    0:  {"use_elo": False, "skill": 0,  "time": 0.05},  # Easy      ≈200  Elo (random-ish)
-    5:  {"use_elo": False, "skill": 3,  "time": 0.15},  # Medium    ≈1000 Elo (short time + low skill)
-    11: {"use_elo": True,  "elo": 1500, "skill": 11, "time": 1.0},   # Hard      ≈1500 Elo
-    16: {"use_elo": True,  "elo": 2000, "skill": 16, "time": 1.0},   # Expert    ≈2000 Elo
-    20: {"use_elo": False, "skill": 20, "time": 1.0},                 # Stockfish full strength
-}
+class _EnginePool:
+    def __init__(self, size: int) -> None:
+        self.size = size
+        self._idle: asyncio.Queue[chess.engine.UciProtocol] | None = None
+        self._init_lock = asyncio.Lock()
 
-def _get_play_engine(skill_level: int) -> tuple[chess.engine.SimpleEngine, float]:
-    """Return (engine, think_time_seconds), lazily initialised and reconfigured as needed."""
-    global _play_engine, _play_engine_skill
-    if _play_engine is None:
-        _play_engine = chess.engine.SimpleEngine.popen_uci(STOCKFISH_PATH)
-        _play_engine.configure({"Threads": max(1, ENGINE_THREADS // 2), "Hash": 64})
-        _play_engine_skill = -1
+    async def _spawn(self) -> chess.engine.UciProtocol:
+        _, engine = await chess.engine.popen_uci(STOCKFISH_PATH)
+        await engine.configure({"Threads": 1, "Hash": WORKER_HASH_MB})
+        return engine
 
-    cfg = _SKILL_CONFIG.get(skill_level, _SKILL_CONFIG[20])
+    async def _ensure(self) -> asyncio.Queue:
+        async with self._init_lock:
+            if self._idle is None:
+                engines = await asyncio.gather(*(self._spawn() for _ in range(self.size)))
+                self._idle = asyncio.Queue()
+                for e in engines:
+                    self._idle.put_nowait(e)
+                log.info("engine pool: %d workers × 1 thread, %d MB hash each", self.size, WORKER_HASH_MB)
+        return self._idle
 
-    if skill_level != _play_engine_skill:
-        if cfg["use_elo"]:
-            _play_engine.configure({
-                "UCI_LimitStrength": True,
-                "UCI_Elo": cfg["elo"],
-                "Skill Level": cfg["skill"],
-            })
-        else:
-            _play_engine.configure({
-                "UCI_LimitStrength": False,
-                "Skill Level": cfg["skill"],
-            })
-        _play_engine_skill = skill_level
-
-    return _play_engine, cfg["time"]
-
-_PIECE_VALUES = {
-    chess.PAWN: 100,
-    chess.KNIGHT: 300,
-    chess.BISHOP: 300,
-    chess.ROOK: 500,
-    chess.QUEEN: 900,
-    chess.KING: 0,
-}
-
-
-_OPENING_URLS = [
-    "https://explorer.lichess.ovh/masters?fen={fen}&moves=1&topGames=0&recentGames=0",
-    "https://explorer.lichess.ovh/lichess?variant=standard&speeds=blitz,rapid,classical&ratings=2000,2200,2500&fen={fen}&moves=1&topGames=0&recentGames=0",
-]
-
-_LICHESS_TOKEN: str | None = os.environ.get("LICHESS_TOKEN")
-
-# Thread-local sessions: requests.Session is not thread-safe for concurrent use.
-# Each worker thread in the ThreadPoolExecutor gets its own session.
-_thread_local = threading.local()
-
-def _get_session() -> _requests.Session:
-    if not hasattr(_thread_local, "session"):
-        sess = _requests.Session()
-        sess.headers.update({
-            "User-Agent": "Mozilla/5.0 (compatible; MercuryChess/1.0)",
-            "Accept": "application/json",
-        })
-        if _LICHESS_TOKEN:
-            sess.headers["Authorization"] = f"Bearer {_LICHESS_TOKEN}"
-        _thread_local.session = sess
-    return _thread_local.session
-
-
-def _fetch_opening(fen: str) -> tuple[bool, dict | None]:
-    """Query Lichess opening explorer for the given FEN (tries Masters then Lichess DB).
-    Returns (in_theory, opening_info) where:
-      in_theory   — True if position has known continuations
-      opening_info — {'name': str, 'eco': str} if a named opening is attached, else None
-    """
-    encoded = urllib.parse.quote(fen, safe="")
-    for url_tpl in _OPENING_URLS:
-        url = url_tpl.format(fen=encoded)
+    async def analyse(self, board: chess.Board, multipv: int) -> list[dict]:
+        idle = await self._ensure()
+        engine = await idle.get()
         try:
-            resp = _get_session().get(url, timeout=4)
-            if resp.status_code == 401:
-                print(f"[book] 401 Unauthorized — set LICHESS_TOKEN env var with a Lichess API token")
-                return False, None
-            resp.raise_for_status()
-            data = resp.json()
-            if not data.get("moves"):
-                continue                # position not in this DB — try the next
-            opening = data.get("opening") or {}
-            info = {"name": opening["name"], "eco": opening.get("eco", "")} if opening.get("name") else None
-            return True, info
-        except Exception as exc:
-            print(f"[book] fetch failed ({url[:70]}): {exc}")
-    return False, None
+            # A fresh `game` object sends ucinewgame → hash cleared → same input, same output.
+            return await engine.analyse(
+                board, chess.engine.Limit(depth=ANALYSIS_DEPTH), multipv=multipv, game=object())
+        except chess.engine.EngineTerminatedError:
+            engine = await self._spawn()
+            return await engine.analyse(
+                board, chess.engine.Limit(depth=ANALYSIS_DEPTH), multipv=multipv, game=object())
+        finally:
+            # On cancellation python-chess sends `stop`; the next command waits for the
+            # engine to settle, so the worker can go straight back to the pool.
+            idle.put_nowait(engine)
+
+    async def close(self) -> None:
+        if self._idle is None:
+            return
+        while not self._idle.empty():
+            try:
+                await self._idle.get_nowait().quit()
+            except Exception:
+                pass
+        self._idle = None
 
 
-def _collect_book_moves(game: chess.pgn.Game) -> tuple[dict[int, dict], dict | None]:
-    """Walk game positions and fetch opening data until out of theory.
-    Returns (book_by_ply, last_opening) where book_by_ply maps ply → opening info.
-
-    Lichess calls are dispatched in parallel (up to 4 workers) then results are
-    consumed in order so early-exit logic is preserved.
-    """
-    # Collect up to 20 pre-move FENs and the move that follows each
-    board = game.board()
-    positions: list[tuple[str, chess.Move]] = []
-    for i, node in enumerate(game.mainline()):
-        if i >= 20:
-            break
-        positions.append((board.fen(), node.move))
-        board.push(node.move)
-
-    if not positions:
-        return {}, None
-
-    # Dispatch all fetches concurrently; results come back in submission order
-    executor = ThreadPoolExecutor(max_workers=4)
-    futures = [(executor.submit(_fetch_opening, fen), move) for fen, move in positions]
-    executor.shutdown(wait=False)   # don't block here — we'll block on each .result()
-
-    book_by_ply: dict[int, dict] = {}
-    last_opening: dict | None = None
-    replay = game.board()
-
-    for future, move in futures:
-        in_theory, opening_info = future.result()   # blocks until this slot is done
-        replay.push(move)
-        if not in_theory:
-            print(f"[book] out of theory at ply {replay.ply()}")
-            break
-        book_by_ply[replay.ply()] = opening_info or {}
-        if opening_info:
-            last_opening = opening_info
-        print(f"[book] ply {replay.ply()} → book, opening={opening_info}")
-
-    print(f"[book] collected {len(book_by_ply)} book plies, last_opening={last_opening}")
-    return book_by_ply, last_opening
-
-
-def get_opening(fen: str) -> dict:
-    """Return opening info for a FEN, or empty dict if not in book."""
-    _, info = _fetch_opening(fen)
-    return info or {}
-
-
-def parse_pgn(pgn_text: str) -> chess.pgn.Game:
-    game = chess.pgn.read_game(io.StringIO(pgn_text))
-    if game is None:
-        raise ValueError("Invalid PGN")
-    return game
-
-
-def analyse_game(pgn_text: str, on_progress=None) -> dict[str, Any]:
-    """Analyse a full game.  on_progress(analyzed, total) is called after each move."""
-    game = parse_pgn(pgn_text)
-
-    headers = dict(game.headers)
-    moves: list[dict] = []
-    starting_fen = game.board().fen()
-    total_moves = sum(1 for _ in game.mainline())
-
-    # Emit total count immediately so the frontend can set up the bar
-    if on_progress:
-        on_progress(0, total_moves)
-
-    # Fetch opening book data before starting Stockfish (separate HTTP calls)
-    book_by_ply, last_opening = _collect_book_moves(game)
-
-    # Build a ply → opening name map that propagates the last known name forward
-    # so every book move shows an opening name, not just positions where the API
-    # happened to return one.
-    current_op: dict | None = None
-    opening_by_ply: dict[int, dict] = {}
-    for ply in sorted(book_by_ply.keys()):
-        info = book_by_ply[ply]
-        if info.get("name"):
-            current_op = info
-        if current_op:
-            opening_by_ply[ply] = current_op
-
-    with chess.engine.SimpleEngine.popen_uci(STOCKFISH_PATH) as engine:
-        engine.configure({"Threads": ENGINE_THREADS, "Hash": ENGINE_HASH_MB})
-        print(f"[engine] Stockfish threads={ENGINE_THREADS} hash={ENGINE_HASH_MB}MB depth={ANALYSIS_DEPTH}")
-        board = game.board()
-
-        # Scoring pass: multipv=2 @ depth 18
-        #   Line 0 — top score for classification
-        #   Line 1 — second-best for is_only_move ("great" detection)
-        # Display lines are NOT computed during game review — the frontend fetches
-        # them on demand via /api/analysis/eval when the user navigates to a move.
-        prev_score_infos: list[dict] = engine.analyse(board, ANALYSIS_LIMIT, multipv=2)
-        prev_score = _normalise_score(prev_score_infos[0]["score"], board.turn)
-        initial_lines: list[dict] = []   # fetched live by frontend
-
-        # Shallow pass on starting position for surprise baseline
-        prev_shallow: list[dict] = engine.analyse(board, SURPRISE_DEPTH, multipv=5)
-
-        for node in game.mainline():
-            move = node.move
-            san = board.san(move)
-            turn = board.turn
-            from_sq = chess.square_name(move.from_square)
-            to_sq = chess.square_name(move.to_square)
-
-            score_before = prev_score  # best available from moving side's POV
-
-            # Surprise: move not in engine's top-5 at shallow depth
-            shallow_top_sans = {
-                board.san(info["pv"][0])
-                for info in prev_shallow
-                if info.get("pv")
-            }
-            surprise = san not in shallow_top_sans
-
-            # Only-move: gap between best and second-best (both at depth 18)
-            is_only_move = False
-            if len(prev_score_infos) >= 2 and prev_score_infos[1].get("pv"):
-                second_score = _normalise_score(prev_score_infos[1]["score"], turn)
-                wp_gap = _cp_to_win_prob(score_before) - _cp_to_win_prob(second_score)
-                is_only_move = wp_gap > 0.25
-
-            brilliant, is_sacrifice = _is_brilliant(board, move, surprise, score_before)
-
-            board.push(move)
-
-            is_book = board.ply() in book_by_ply
-            book_info = opening_by_ply.get(board.ply(), {})
-
-            # Scoring pass: multipv=2 @ depth 18 — classification + is_only_move for next move
-            score_infos: list[dict] = engine.analyse(board, ANALYSIS_LIMIT, multipv=2)
-            score_opponent = _normalise_score(score_infos[0]["score"], board.turn)
-            score_mover = -score_opponent
-
-            cp_loss = max(0, score_before - score_mover)
-            eval_white = score_mover if turn == chess.WHITE else -score_mover
-            classification = (
-                "book" if is_book
-                else _classify(score_before, score_mover, brilliant, is_only_move, is_sacrifice)
-            )
-
-            moves.append({
-                "ply": board.ply(),
-                "san": san,
-                "from_sq": from_sq,
-                "to_sq": to_sq,
-                "eval": eval_white,
-                "cp_loss": cp_loss,
-                "classification": classification,
-                "is_book": is_book,
-                "opening_name": book_info.get("name"),
-                "opening_eco": book_info.get("eco"),
-                "fen": board.fen(),
-                "top_lines": [],    # populated on demand by frontend via /api/analysis/eval
-                "alt_lines": [],
-            })
-
-            prev_score_infos = score_infos
-            prev_score = score_opponent
-            prev_shallow = engine.analyse(board, SURPRISE_DEPTH, multipv=5)
-
-            if on_progress:
-                on_progress(len(moves), total_moves)
-
-    # Exclude book moves from accuracy calculation
-    white_losses = [m["cp_loss"] for m in moves if m["ply"] % 2 == 1 and not m["is_book"]]
-    black_losses = [m["cp_loss"] for m in moves if m["ply"] % 2 == 0 and not m["is_book"]]
-    white_acc = _accuracy(white_losses)
-    black_acc = _accuracy(black_losses)
-
-    return {
-        "headers": headers,
-        "starting_fen": starting_fen,
-        "initial_lines": initial_lines,
-        "moves": moves,
-        "opening": last_opening,
-        "white": {"accuracy": round(white_acc * 100, 1), "elo": _elo_from_accuracy(white_acc)},
-        "black": {"accuracy": round(black_acc * 100, 1), "elo": _elo_from_accuracy(black_acc)},
-    }
+_pool = _EnginePool(ENGINE_WORKERS)
 
 
 # ---------------------------------------------------------------------------
-# Classification
+# Live analysis engine (async, one search at a time, latest request wins)
 # ---------------------------------------------------------------------------
 
-def _cp_to_win_prob(cp: int) -> float:
-    """Win probability [0,1] via Elo-based sigmoid (400cp ≈ 90% win chance)."""
-    if cp >= 10000:  # mate (any distance)
-        return 1.0
-    if cp <= -10000:
-        return 0.0
-    return 1.0 / (1.0 + 10.0 ** (-cp / 400.0))
+_live_engine: chess.engine.UciProtocol | None = None
+_live_lock = asyncio.Lock()
 
 
-def _classify(
-    score_before: int,   # best eval from moving side's POV (pre-move)
-    score_mover: int,    # eval for moving side after the played move
-    brilliant: bool,
-    is_only_move: bool,
-    is_sacrifice: bool = False,
-) -> str:
-    wp_best   = _cp_to_win_prob(score_before)
-    wp_played = _cp_to_win_prob(score_mover)
-    expected_loss = max(0.0, wp_best - wp_played)
+async def _get_live_engine() -> chess.engine.UciProtocol:
+    global _live_engine
+    if _live_engine is None or _live_engine.returncode.done():
+        _, _live_engine = await chess.engine.popen_uci(STOCKFISH_PATH)
+        await _live_engine.configure({"Threads": ENGINE_THREADS, "Hash": ENGINE_HASH_MB})
+        log.info("live engine: %d threads, %d MB hash", ENGINE_THREADS, ENGINE_HASH_MB)
+    return _live_engine
 
-    # Miss: had a winning advantage but failed to capitalise
-    if expected_loss >= 0.20 and wp_best >= 0.85 and wp_played < 0.75:
-        return "miss"
-
-    # Brilliant: surprising sacrifice or deep quiet move that turns out to be best.
-    #   - essentially best at depth 18 (< 2% WP loss)
-    #   - position after is not clearly bad (score_mover > -100cp)
-    #   - position is still playable/winning after (WP after >= 0.40)
-    #   - for non-sacrifice moves: position was not already completely won (WP < 0.95)
-    #   - for sacrifice moves (queen/rook given up): bypass the "already won" check —
-    #     the sacrifice IS the path to the win, so of course score_before is high
-    if (brilliant
-            and expected_loss < 0.02
-            and score_mover > -100
-            and wp_played >= 0.40
-            and (is_sacrifice or wp_best < 0.95)):
-        return "brilliant"
-
-    # Great: the only viable resource in a genuinely contested position
-    # Requires a large gap to second-best AND the position must not be trivially
-    # easy (wp_best < 0.88) or completely lost (wp_best > 0.12)
-    if is_only_move and expected_loss < 0.02 and 0.12 < wp_best < 0.88:
-        return "great"
-
-    # Standard win-probability thresholds
-    # Best threshold is slightly relaxed (0.008 vs 0.005) to absorb depth-18
-    # evaluation noise — two separate engine calls on adjacent positions can
-    # legitimately differ by a few tenths of a pawn even for the top move.
-    if expected_loss < 0.008:
-        return "best"
-    if expected_loss < 0.025:
-        return "excellent"
-    if expected_loss < 0.06:
-        return "good"
-    if expected_loss < 0.12:
-        return "inaccuracy"
-    if expected_loss < 0.22:
-        return "mistake"
-    return "blunder"
-
-
-def _is_brilliant(board: chess.Board, move: chess.Move, surprise: bool, score_before: int = 0) -> tuple[bool, bool]:
-    """Return (is_brilliant_candidate, is_sacrifice) for the move.
-
-    Path 1 — True material sacrifice: piece (>= minor) moves to a square where
-              it can be captured AND is not defended by an equal-or-lower-value
-              piece of the mover. A defended piece is a trade, not a sacrifice.
-              Net material loss to the mover must be >= 200cp.
-
-    Path 2 — Surprising quiet queen move: queen relocates to a safe square,
-              not in shallow top-5, position not already clearly winning (wp < 0.80).
-    """
-    moving_piece = board.piece_at(move.from_square)
-    if moving_piece is None:
-        return False, False
-    moving_value = _PIECE_VALUES.get(moving_piece.piece_type, 0)
-    if moving_value < 300:
-        return False, False
-
-    captured_piece = board.piece_at(move.to_square)
-    captured_value = _PIECE_VALUES.get(captured_piece.piece_type, 0) if captured_piece else 0
-
-    board_copy = board.copy()
-    board_copy.push(move)
-
-    # Checkmate is never a sacrifice — it's just the winning move.
-    if board_copy.is_checkmate():
-        return False, False
-
-    piece_hanging  = board_copy.is_attacked_by(board_copy.turn, move.to_square)
-    net_sacrifice  = moving_value - captured_value
-
-    # Path 1 — material sacrifice (includes exchange sacrifices: rook for minor)
-    if piece_hanging and net_sacrifice >= 150:
-        mover_defenders = [
-            sq for sq in board_copy.attackers(board.turn, move.to_square)
-            if board_copy.piece_at(sq)
-        ]
-        if mover_defenders:
-            # Only block if the cheapest recapture is CHEAPER than the piece just
-            # moved — that means the mover gets material back (a trade, not a
-            # sacrifice). If the cheapest recapture costs equal or more, the mover
-            # is still down material overall (genuine exchange sacrifice).
-            min_recapture = min(
-                _PIECE_VALUES.get(board_copy.piece_at(sq).piece_type, 0)
-                for sq in mover_defenders
-            )
-            if min_recapture < moving_value:
-                return False, False
-        return True, True
-
-    # Paths below require surprise
-    if not surprise:
-        return False, False
-
-    # Path 2 — surprising quiet queen move (rooks require an actual sacrifice)
-    # wp_before < 0.90: position is not yet trivially won (the "clearly won" guard
-    # at 0.95 in _classify provides a second firewall, so we give this path more
-    # room to catch deep positional queen moves in slightly-winning positions).
-    wp_before = _cp_to_win_prob(score_before)
-    if (moving_value >= 900
-            and not captured_piece
-            and not piece_hanging
-            and wp_before < 0.90):
-        return True, False
-
-    return False, False
-
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 def _extract_lines(board: chess.Board, infos: list[dict]) -> list[dict]:
     lines = []
     for info in infos:
-        pv = info.get("pv", [])
-        if not pv:
+        pv = info.get("pv") or []
+        if not pv or "score" not in info:
             continue
-        # Convert up to 8 PV moves to SAN on a temporary board copy
-        tmp = board.copy()
+        tmp = board.copy(stack=False)
         san_moves: list[str] = []
-        for move in pv[:17]:
+        for move in pv[:16]:
             try:
                 san_moves.append(tmp.san(move))
                 tmp.push(move)
             except Exception:
                 break
         score = _normalise_score(info["score"], board.turn)
-        eval_white = score if board.turn == chess.WHITE else -score
-        lines.append({"san": san_moves[0] if san_moves else "", "moves": san_moves, "eval": eval_white})
+        lines.append({
+            "san": san_moves[0] if san_moves else "",
+            "uci": pv[0].uci(),
+            "moves": san_moves,
+            "eval": score if board.turn == chess.WHITE else -score,
+        })
     return lines
 
 
-def _accuracy(cp_losses: list[int]) -> float:
-    if not cp_losses:
-        return 1.0
-    avg = sum(min(cp, 600) for cp in cp_losses) / len(cp_losses)
-    return math.exp(-0.003 * avg)
+async def live_analysis(fen: str, multipv: int = 3, max_depth: int = LIVE_MAX_DEPTH) -> AsyncIterator[dict]:
+    """Yield {depth, eval, lines} each time the search completes a new depth.
+
+    Starting another live analysis cancels this one (python-chess replaces the running
+    command), and so does closing the generator (client disconnect).
+    """
+    board = chess.Board(fen)
+    terminal = _terminal_score(board)
+    if terminal is not None or board.is_game_over():
+        score = terminal or 0
+        yield {"depth": 0, "eval": score if board.turn == chess.WHITE else -score, "lines": [], "done": True}
+        return
+
+    multipv = max(1, min(multipv, board.legal_moves.count()))
+    async with _live_lock:
+        engine = await _get_live_engine()
+        analysis = await engine.analysis(board, chess.engine.Limit(depth=max_depth), multipv=multipv)
+
+    last_depth = 0
+    try:
+        async for info in analysis:
+            depth = info.get("depth") or 0
+            # Emit once per completed depth, when every PV line has reached it.
+            if "score" not in info or not info.get("pv"):
+                continue
+            if depth <= last_depth or info.get("multipv", 1) != multipv:
+                continue
+            infos = [i for i in analysis.multipv if i.get("depth") == depth]
+            if len(infos) < multipv:
+                continue
+            last_depth = depth
+            lines = _extract_lines(board, infos)
+            if lines:
+                yield {"depth": depth, "eval": lines[0]["eval"], "lines": lines, "done": False}
+        if analysis.multipv:
+            lines = _extract_lines(board, analysis.multipv)
+            if lines:
+                yield {"depth": analysis.multipv[0].get("depth", last_depth), "eval": lines[0]["eval"],
+                       "lines": lines, "done": True}
+    finally:
+        analysis.stop()
 
 
-_ELO_BREAKPOINTS = [
-    (100.0, 3000),
-    (95.0,  2500),
-    (90.0,  2000),
-    (85.0,  1700),
-    (80.0,  1400),
-    (75.0,  1100),
-    (70.0,   800),
-    (60.0,   400),
-    (0.0,    100),
+async def eval_position(fen: str, depth: int = 18) -> dict[str, Any]:
+    """One-shot evaluation (kept for API compatibility)."""
+    result: dict[str, Any] = {"eval": 0, "top_lines": [], "depth": 0}
+    board = chess.Board(fen)
+    async for update in live_analysis(fen, multipv=3, max_depth=depth):
+        result = {"eval": update["eval"], "top_lines": update["lines"], "depth": update["depth"]}
+    result["is_white_to_move"] = board.turn == chess.WHITE
+    return result
+
+
+async def shutdown() -> None:
+    global _live_engine
+    await _pool.close()
+    if _live_engine is not None:
+        try:
+            await _live_engine.quit()
+        except Exception:
+            pass
+        _live_engine = None
+
+
+# ---------------------------------------------------------------------------
+# Opening book (Lichess explorer) — sequential with early exit, cached per FEN
+# ---------------------------------------------------------------------------
+
+_OPENING_URLS = [
+    "https://explorer.lichess.ovh/masters?fen={fen}&moves=1&topGames=0&recentGames=0",
+    "https://explorer.lichess.ovh/lichess?variant=standard&speeds=blitz,rapid,classical"
+    "&ratings=2000,2200,2500&fen={fen}&moves=1&topGames=0&recentGames=0",
 ]
+_LICHESS_TOKEN: str | None = os.environ.get("LICHESS_TOKEN")
+_BOOK_MAX_PLY = 20
+
+_book_cache: dict[str, tuple[bool, dict | None]] = {}
+_book_cache_lock = threading.Lock()
+_thread_local = threading.local()
 
 
-def _elo_from_accuracy(accuracy: float) -> int:
-    pct = accuracy * 100
-    for i in range(len(_ELO_BREAKPOINTS) - 1):
-        hi_pct, hi_elo = _ELO_BREAKPOINTS[i]
-        lo_pct, lo_elo = _ELO_BREAKPOINTS[i + 1]
-        if pct >= lo_pct:
-            t = (pct - lo_pct) / (hi_pct - lo_pct)
-            raw = int(lo_elo + t * (hi_elo - lo_elo))
-            return round(raw / 50) * 50
-    return 100
+def _get_session() -> _requests.Session:
+    if not hasattr(_thread_local, "session"):
+        sess = _requests.Session()
+        sess.headers.update({"User-Agent": "mercury-chess/2.0", "Accept": "application/json"})
+        if _LICHESS_TOKEN:
+            sess.headers["Authorization"] = f"Bearer {_LICHESS_TOKEN}"
+        _thread_local.session = sess
+    return _thread_local.session
+
+
+def _book_key(fen: str) -> str:
+    return " ".join(fen.split(" ")[:4])  # ignore move counters
+
+
+def _fetch_opening(fen: str) -> tuple[bool, dict | None]:
+    """(in_theory, {'name', 'eco'} | None). Successful lookups are cached; failures are not."""
+    key = _book_key(fen)
+    with _book_cache_lock:
+        if key in _book_cache:
+            return _book_cache[key]
+    encoded = urllib.parse.quote(fen, safe="")
+    failed = False
+    for url_tpl in _OPENING_URLS:
+        try:
+            resp = _get_session().get(url_tpl.format(fen=encoded), timeout=4)
+            if resp.status_code == 401:
+                log.warning("book: 401 from Lichess — set LICHESS_TOKEN")
+                return False, None
+            resp.raise_for_status()
+            data = resp.json()
+        except Exception as exc:
+            log.warning("book: lookup failed: %s", exc)
+            failed = True
+            continue
+        if not data.get("moves"):
+            continue
+        opening = data.get("opening") or {}
+        result = (True, {"name": opening["name"], "eco": opening.get("eco", "")} if opening.get("name") else None)
+        with _book_cache_lock:
+            _book_cache[key] = result
+        return result
+    result = (False, None)
+    if not failed:
+        with _book_cache_lock:
+            _book_cache[key] = result
+    return result
+
+
+def _collect_book_moves(moves: list[chess.Move], start: chess.Board) -> tuple[dict[int, dict], dict | None]:
+    """Walk the game until it leaves theory. Returns ({ply after move: opening}, last opening)."""
+    board = start.copy(stack=False)
+    book_by_ply: dict[int, dict] = {}
+    last_opening: dict | None = None
+    for move in moves[:_BOOK_MAX_PLY]:
+        in_theory, info = _fetch_opening(board.fen())
+        if not in_theory:
+            break
+        board.push(move)
+        book_by_ply[board.ply()] = info or {}
+        if info:
+            last_opening = info
+    return book_by_ply, last_opening
+
+
+def get_opening(fen: str) -> dict:
+    _, info = _fetch_opening(fen)
+    return info or {}
+
+
+# ---------------------------------------------------------------------------
+# Game review
+# ---------------------------------------------------------------------------
+
+def parse_pgn(pgn_text: str) -> chess.pgn.Game:
+    game = chess.pgn.read_game(io.StringIO(pgn_text))
+    if game is None or game.errors:
+        raise ValueError("Invalid PGN" + (f": {game.errors[0]}" if game and game.errors else ""))
+    return game
+
+
+ProgressFn = Callable[[int, int], Awaitable[None] | None]
+
+
+async def analyse_game(pgn_text: str, on_progress: ProgressFn | None = None) -> dict[str, Any]:
+    """Analyse a full game. on_progress(analysed_positions, total_positions) as work completes.
+
+    Cancelling the calling task cancels every outstanding engine search.
+    """
+    game = parse_pgn(pgn_text)
+    start = game.board()
+    moves = [node.move for node in game.mainline()]
+    if not moves:
+        raise ValueError("PGN has no moves")
+
+    # Every position: the start plus one after each move.
+    boards: list[chess.Board] = [start.copy(stack=False)]
+    for move in moves:
+        nxt = boards[-1].copy(stack=False)
+        nxt.push(move)
+        boards.append(nxt)
+    total = len(boards)
+
+    async def report(done: int) -> None:
+        if on_progress:
+            r = on_progress(done, total)
+            if asyncio.iscoroutine(r):
+                await r
+
+    await report(0)
+
+    infos: list[list[dict] | None] = [None] * total
+    done = 0
+
+    async def run(i: int) -> None:
+        nonlocal done
+        b = boards[i]
+        if _terminal_score(b) is None and not b.is_game_over():
+            infos[i] = await _pool.analyse(b, multipv=2)
+        else:
+            infos[i] = []
+        done += 1
+        await report(done)
+
+    book_task = asyncio.create_task(asyncio.to_thread(_collect_book_moves, moves, start))
+    tasks = [asyncio.create_task(run(i)) for i in range(total)]
+    try:
+        await asyncio.gather(*tasks)
+        book_by_ply, last_opening = await book_task
+    except BaseException:
+        for t in tasks:
+            t.cancel()
+        book_task.cancel()
+        raise
+
+    # Scores from the side to move's POV, per position.
+    def best_score(i: int) -> int:
+        terminal = _terminal_score(boards[i])
+        if terminal is not None:
+            return terminal
+        lines = infos[i] or []
+        return _normalise_score(lines[0]["score"], boards[i].turn) if lines else 0
+
+    scores = [best_score(i) for i in range(total)]
+    evals_white = [s if boards[i].turn == chess.WHITE else -s for i, s in enumerate(scores)]
+
+    # Opening names propagate forward through the book phase.
+    opening_by_ply: dict[int, dict] = {}
+    current: dict | None = None
+    for ply in sorted(book_by_ply):
+        if book_by_ply[ply].get("name"):
+            current = book_by_ply[ply]
+        if current:
+            opening_by_ply[ply] = current
+
+    out_moves: list[dict] = []
+    for i, move in enumerate(moves):
+        before = boards[i]
+        after = boards[i + 1]
+        ply = i + 1
+        lines = infos[i] or []
+
+        score_before = scores[i]
+        score_after = -scores[i + 1]             # mover's POV
+        best_move = lines[0]["pv"][0] if lines and lines[0].get("pv") else None
+        second = _normalise_score(lines[1]["score"], before.turn) if len(lines) > 1 else None
+        is_book = after.ply() in book_by_ply
+        if is_book:
+            classification = "book"
+        else:
+            classification = cls.classify(
+                score_before,
+                score_after,
+                is_top_move=best_move == move,
+                sacrifice_cp=cls.sacrificed_material(before, move),
+                second_best=second,
+            )
+        book_info = opening_by_ply.get(after.ply(), {})
+        out_moves.append({
+            "ply": ply,
+            "san": before.san(move),
+            "uci": move.uci(),
+            "from_sq": chess.square_name(move.from_square),
+            "to_sq": chess.square_name(move.to_square),
+            "eval": evals_white[i + 1],
+            "eval_before": evals_white[i],
+            "cp_loss": cls.cp_loss(score_before, score_after),
+            "classification": classification,
+            "best_san": before.san(best_move) if best_move else None,
+            "best_uci": best_move.uci() if best_move else None,
+            "is_book": is_book,
+            "opening_name": book_info.get("name"),
+            "opening_eco": book_info.get("eco"),
+            "fen": after.fen(),
+            "top_lines": [],     # fetched live by the frontend
+            "alt_lines": [],
+        })
+
+    # Plies are numbered from the start position's side; a game from a FEN with Black to
+    # move starts at ply 2 so that odd plies stay White's.
+    first_ply = 1 if start.turn == chess.WHITE else 2
+    for m in out_moves:
+        m["ply"] += first_ply - 1
+    acc = cls.game_accuracy(evals_white, [(m["ply"], not m["is_book"]) for m in out_moves])
+
+    def side(pct: float | None) -> dict:
+        pct = 100.0 if pct is None else pct
+        return {"accuracy": round(pct, 1), "elo": cls.elo_from_accuracy(pct)}
+
+    return {
+        "headers": dict(game.headers),
+        "starting_fen": start.fen(),
+        "initial_lines": [],
+        "moves": out_moves,
+        "opening": last_opening,
+        "white": side(acc["white"]),
+        "black": side(acc["black"]),
+        "depth": ANALYSIS_DEPTH,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Play vs engine (sync engine in the threadpool; separate from analysis engines)
+# ---------------------------------------------------------------------------
+
+_play_engine: chess.engine.SimpleEngine | None = None
+_play_engine_skill: int = -1
+_play_lock = threading.Lock()
+
+# UCI_Elo floor on Stockfish is 1320; weaker levels use Skill Level + a short time budget.
+_SKILL_CONFIG: dict[int, dict] = {
+    0:  {"use_elo": False, "skill": 0,  "time": 0.05},   # Easy   ≈ 200
+    5:  {"use_elo": False, "skill": 3,  "time": 0.15},   # Medium ≈ 1000
+    11: {"use_elo": True,  "elo": 1500, "skill": 11, "time": 1.0},
+    16: {"use_elo": True,  "elo": 2000, "skill": 16, "time": 1.0},
+    20: {"use_elo": False, "skill": 20, "time": 1.0},     # full strength
+}
+
+
+def _get_play_engine(skill_level: int) -> tuple[chess.engine.SimpleEngine, float]:
+    global _play_engine, _play_engine_skill
+    if _play_engine is None:
+        _play_engine = chess.engine.SimpleEngine.popen_uci(STOCKFISH_PATH)
+        _play_engine.configure({"Threads": max(1, ENGINE_THREADS // 2), "Hash": 64})
+        _play_engine_skill = -1
+    cfg = _SKILL_CONFIG.get(skill_level, _SKILL_CONFIG[20])
+    if skill_level != _play_engine_skill:
+        if cfg["use_elo"]:
+            _play_engine.configure({"UCI_LimitStrength": True, "UCI_Elo": cfg["elo"], "Skill Level": cfg["skill"]})
+        else:
+            _play_engine.configure({"UCI_LimitStrength": False, "Skill Level": cfg["skill"]})
+        _play_engine_skill = skill_level
+    return _play_engine, cfg["time"]
 
 
 def best_move(fen: str, skill_level: int = 20) -> dict[str, Any]:
-    """Return the engine's best move for the given position (used for play-vs-engine).
-
-    skill_level 0–20 maps to Stockfish Skill Level / UCI_Elo:
-      0  ≈ 1100 Elo  (Easy)
-      5  ≈ 1625 Elo
-      10 ≈ 2150 Elo  (Medium-hard)
-      20 = full strength (Expert)
-    """
     board = chess.Board(fen)
     if board.is_game_over():
         return {"move": None, "san": None, "from_sq": None, "to_sq": None, "fen": fen}
-    # Time-based limit so weaker levels don't take ages on trivial positions
     with _play_lock:
         engine, think_time = _get_play_engine(skill_level)
-        limit = chess.engine.Limit(time=think_time)
-        result = engine.play(board, limit)
+        result = engine.play(board, chess.engine.Limit(time=think_time))
     move = result.move
-    san  = board.san(move)
+    san = board.san(move)
     board.push(move)
     return {
-        "move":    move.uci(),
-        "san":     san,
+        "move": move.uci(),
+        "san": san,
         "from_sq": chess.square_name(move.from_square),
-        "to_sq":   chess.square_name(move.to_square),
-        "fen":     board.fen(),
+        "to_sq": chess.square_name(move.to_square),
+        "fen": board.fen(),
     }
 
 
-def eval_position(fen: str, depth: int = 20) -> dict[str, Any]:
-    """Evaluate a single position to the given depth for interactive analysis.
-    Uses a persistent engine instance to avoid per-request startup overhead."""
-    board = chess.Board(fen)
-    limit = chess.engine.Limit(depth=depth)
-    with _eval_lock:
-        engine = _get_eval_engine()
-        infos: list[dict] = engine.analyse(board, limit, multipv=3)
-    actual_depth = infos[0].get("depth", depth)
-    score = _normalise_score(infos[0]["score"], board.turn)
-    eval_white = score if board.turn == chess.WHITE else -score
-    return {
-        "eval": eval_white,
-        "top_lines": _extract_lines(board, infos),
-        "is_white_to_move": board.turn == chess.WHITE,
-        "depth": actual_depth,
-    }
-
-
-def _normalise_score(score: chess.engine.PovScore, turn: chess.Color) -> int:
-    pov = score.pov(turn)
-    if pov.is_mate():
-        mate_in = pov.mate()
-        # Encode mate distance: 10000 + n = mate in n, -10000 - n = mated in n
-        return (10000 + abs(mate_in)) if mate_in > 0 else (-10000 - abs(mate_in))
-    return pov.score()  # type: ignore[return-value]
+def shutdown_play_engine() -> None:
+    global _play_engine
+    if _play_engine is not None:
+        try:
+            _play_engine.quit()
+        except Exception:
+            pass
+        _play_engine = None

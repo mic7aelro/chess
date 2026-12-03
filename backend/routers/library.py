@@ -122,9 +122,12 @@ class GameRename(BaseModel):
 
 
 @router.get("/games")
-async def list_games():
+async def list_games(lite: bool = False):
+    """All saved games, newest first. `?lite=1` skips the analyses (fast listing)."""
     db = get_db()
     games = await db["games"].find().sort("savedAt", -1).to_list(length=None)
+    if lite:
+        return [_fmt_game(g) for g in games]
     # Batch-fetch analyses
     analysis_ids = [g["analysisId"] for g in games if g.get("analysisId")]
     analyses_by_id: dict[str, dict] = {}
@@ -181,6 +184,18 @@ async def rename_game(game_id: str, body: GameRename):
     if res.matched_count == 0:
         raise HTTPException(status_code=404, detail="Game not found")
     return {"ok": True}
+
+
+@router.get("/games/{game_id}")
+async def get_game(game_id: str):
+    db = get_db()
+    game = await db["games"].find_one({"_id": _oid(game_id)})
+    if not game:
+        raise HTTPException(status_code=404, detail="Game not found")
+    analysis = None
+    if game.get("analysisId"):
+        analysis = await db["analyses"].find_one({"_id": game["analysisId"]})
+    return _fmt_game_with_result(game, analysis)
 
 
 @router.delete("/games/{game_id}", status_code=204)

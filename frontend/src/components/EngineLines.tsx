@@ -1,153 +1,110 @@
 'use client';
 
-import { useLayoutEffect, useRef, useState, memo } from 'react';
+import { memo, useState } from 'react';
+import { ChevronDown } from 'lucide-react';
 import { defaultPieces } from 'react-chessboard';
 import type { TopLine } from '@/types';
+import { formatEval } from '@/lib/chess';
 
 interface Props {
   lines: TopLine[];
   isWhiteToMove: boolean;
-  depth?: number;
+  depth?: number | null;
+  searching?: boolean;
+  error?: string | null;
+  /** Number of placeholder rows while the first depth arrives. */
+  rows?: number;
+  onPlayLine?: (moves: string[]) => void;
 }
 
-function formatEval(cp: number): string {
-  if (Math.abs(cp) >= 10000) {
-    const n = Math.abs(cp) - 10000;
-    return `M${n}`;
-  }
-  return (cp >= 0 ? '+' : '') + (cp / 100).toFixed(2);
-}
-
-function evalBadgeClass(cp: number): string {
-  if (cp > 150)  return 'bg-white text-black';
-  if (cp > 20)   return 'bg-zinc-200 text-zinc-900';
-  if (cp > -20)  return 'bg-zinc-600 text-zinc-100';
-  if (cp > -150) return 'bg-zinc-700 text-zinc-300';
-  return 'bg-zinc-800 text-zinc-400';
-}
-
-const SAN_TO_TYPE: Record<string, string> = { N: 'N', B: 'B', R: 'R', Q: 'Q', K: 'K' };
-
-function PieceIcon({ san, isWhite, size = 15 }: { san: string; isWhite: boolean; size?: number }) {
-  const letter = san.match(/^([NBRQK])/)?.[1];
+function PieceGlyph({ san, white }: { san: string; white: boolean }) {
+  const letter = san.match(/^[NBRQK]/)?.[0];
   if (!letter) return null;
-  const key = (isWhite ? 'w' : 'b') + SAN_TO_TYPE[letter];
-  const Svg = defaultPieces[key];
-  if (!Svg) return null;
-  return (
-    <span
-      className="inline-flex items-center justify-center shrink-0"
-      style={{ width: size, height: size, verticalAlign: 'middle', lineHeight: 0 }}
-    >
-      <Svg svgStyle={{ width: size, height: size, display: 'block' }} />
+  const Svg = defaultPieces[(white ? 'w' : 'b') + letter];
+  return Svg ? (
+    <span className="inline-flex h-[14px] w-[14px] shrink-0 items-center justify-center align-middle">
+      <Svg svgStyle={{ width: 14, height: 14, display: 'block' }} />
     </span>
-  );
+  ) : null;
 }
 
-function MoveToken({ san, isWhite }: { san: string; isWhite: boolean }) {
+function SanToken({ san, white, num }: { san: string; white: boolean; num?: string }) {
   const hasPiece = /^[NBRQK]/.test(san);
-  const rest = hasPiece ? san.slice(1) : san;
   return (
-    <span className="inline-flex items-center gap-px shrink-0">
-      {hasPiece && <PieceIcon san={san} isWhite={isWhite} size={15} />}
-      <span className="font-mono">{rest}</span>
+    <span className="inline-flex shrink-0 items-center">
+      {num && <span className="tnum mr-1 text-fg-3">{num}</span>}
+      {hasPiece && <PieceGlyph san={san} white={white} />}
+      <span>{hasPiece ? san.slice(1) : san}</span>
     </span>
   );
 }
 
-const GAP = 6;
-const BTN = 28;
+function evalChip(cp: number) {
+  // White's perspective: light chip when White is better, dark when Black is.
+  if (cp > 0) return 'bg-[#ececec] text-[#1a1a1d]';
+  if (cp < 0) return 'bg-[#2b2b30] text-[#ececec] ring-1 ring-inset ring-line-strong';
+  return 'bg-bg-4 text-fg-0';
+}
 
-const LineRow = memo(function LineRow({ line, isWhiteToMove }: { line: TopLine; isWhiteToMove: boolean }) {
-  const measureRef = useRef<HTMLDivElement>(null);
-  const wrapRef    = useRef<HTMLDivElement>(null);
-  const [cutAt, setCutAt]       = useState<number | null>(null);
-  const [expanded, setExpanded] = useState(false);
-
+const LineRow = memo(function LineRow({ line, isWhiteToMove, onPlay }: { line: TopLine; isWhiteToMove: boolean; onPlay?: (m: string[]) => void }) {
+  const [open, setOpen] = useState(false);
   const moves = line.moves?.length ? line.moves : [line.san];
-
-  useLayoutEffect(() => {
-    if (expanded) { setCutAt(null); return; }
-    const measure = measureRef.current;
-    const wrap    = wrapRef.current;
-    if (!measure || !wrap) return;
-
-    const available = wrap.offsetWidth - BTN;
-    const items = Array.from(measure.children) as HTMLElement[];
-    let w = 0;
-    for (let i = 0; i < items.length; i++) {
-      w += items[i].offsetWidth + (i > 0 ? GAP : 0);
-      if (w > available) { setCutAt(i); return; }
-    }
-    setCutAt(null);
-  }, [moves.join(','), expanded]);
-
-  const hasMore = cutAt !== null;
-  const visible = hasMore ? moves.slice(0, cutAt) : moves;
-
   return (
-    <div className="px-3 py-2 border-b border-zinc-800 last:border-b-0">
-      <div className="flex items-center gap-2 min-w-0">
-        <span className={`tnum font-mono text-[11px] px-1.5 py-0.5 rounded shrink-0 font-bold ${evalBadgeClass(line.eval)}`}>
-          {formatEval(line.eval)}
-        </span>
-
-        <div ref={wrapRef} className="relative flex-1 min-w-0 overflow-hidden">
-          <div
-            ref={measureRef}
-            className="absolute top-0 left-0 right-0 flex items-center gap-x-1.5 invisible pointer-events-none"
-            aria-hidden="true"
-          >
-            {moves.map((san, j) => (
-              <MoveToken key={j} san={san} isWhite={isWhiteToMove ? j % 2 === 0 : j % 2 === 1} />
-            ))}
-          </div>
-
-          <div className={`flex items-center gap-x-1.5 text-white text-xs ${expanded ? 'flex-wrap gap-y-1' : ''}`}>
-            {visible.map((san, j) => (
-              <MoveToken key={j} san={san} isWhite={isWhiteToMove ? j % 2 === 0 : j % 2 === 1} />
-            ))}
-            {!expanded && hasMore && <span className="text-zinc-500 shrink-0">…</span>}
-          </div>
-        </div>
-
-        {(hasMore || expanded) && (
-          <button
-            onClick={() => setExpanded(p => !p)}
-            className="shrink-0 w-6 flex items-center justify-center text-zinc-500 hover:text-zinc-300 transition-colors cursor-pointer"
-            title={expanded ? 'Collapse' : 'Show full line'}
-          >
-            {expanded ? '▲' : '▼'}
-          </button>
-        )}
-      </div>
+    <div className="group flex items-start gap-2 px-3 py-[7px]">
+      <span className={`tnum mt-px w-[52px] shrink-0 rounded-[var(--r-xs)] py-[3px] text-center font-mono text-[11.5px] font-bold ${evalChip(line.eval)}`}>
+        {formatEval(line.eval)}
+      </span>
+      <button
+        type="button"
+        onClick={() => onPlay?.(moves)}
+        disabled={!onPlay}
+        title={onPlay ? 'Play this line on the board' : undefined}
+        className={`min-w-0 flex-1 text-left font-mono text-[12.5px] leading-[20px] text-fg-1 ${onPlay ? 'cursor-pointer hover:text-fg-0' : ''} ${open ? 'flex flex-wrap gap-x-1.5' : 'flex gap-x-1.5 overflow-hidden [mask-image:linear-gradient(to_right,black_85%,transparent)]'}`}
+      >
+        {moves.map((san, j) => {
+          const white = isWhiteToMove ? j % 2 === 0 : j % 2 === 1;
+          return <SanToken key={j} san={san} white={white} />;
+        })}
+      </button>
+      {moves.length > 4 && (
+        <button
+          type="button"
+          onClick={() => setOpen((o) => !o)}
+          className="icon-btn !h-5 !w-5 shrink-0 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+          aria-label={open ? 'Collapse line' : 'Expand line'}
+        >
+          <ChevronDown size={13} className={open ? 'rotate-180' : ''} />
+        </button>
+      )}
     </div>
   );
 });
 
-export function EngineLines({ lines, isWhiteToMove, depth }: Props) {
-  if (!lines.length) return null;
-
+function EngineLinesImpl({ lines, isWhiteToMove, depth, searching, error, rows = 3, onPlayLine }: Props) {
   return (
-    <div className="rounded-lg overflow-hidden border border-zinc-700 text-xs">
-      <div className="flex items-center justify-between px-3 py-1.5 bg-zinc-800 border-b border-zinc-700">
-        <span className="text-zinc-300 uppercase tracking-widest text-[10px] font-semibold">
-          Analysis
+    <div className="card overflow-hidden">
+      <div className="flex h-9 items-center justify-between border-b border-line px-3">
+        <span className="flex items-center gap-2 text-[12px] font-semibold text-fg-1">
+          <span className={`h-1.5 w-1.5 rounded-full ${error ? 'bg-neg' : searching ? 'pulse-dot bg-pos' : 'bg-fg-3'}`} />
+          Stockfish
         </span>
-        {depth != null ? (
-          <span className="tnum font-mono text-[10px] px-1.5 py-0.5 rounded bg-zinc-700 text-zinc-300">
-            d{depth}
-          </span>
-        ) : (
-          <span className="text-zinc-600 text-[10px]">searching…</span>
-        )}
+        <span className="tnum font-mono text-[11px] text-fg-2">
+          {error ? 'offline' : depth != null ? `depth ${depth}` : searching ? 'starting…' : ''}
+        </span>
       </div>
-
-      <div className="bg-zinc-900">
-        {lines.map((line, i) => (
-          <LineRow key={i} line={line} isWhiteToMove={isWhiteToMove} />
-        ))}
+      <div className="divide-y divide-[var(--line)]">
+        {lines.length > 0
+          ? lines.map((line, i) => <LineRow key={i} line={line} isWhiteToMove={isWhiteToMove} onPlay={onPlayLine} />)
+          : Array.from({ length: rows }, (_, i) => (
+            <div key={i} className="flex items-center gap-2 px-3 py-[7px]">
+              <span className="h-[22px] w-[52px] rounded-[var(--r-xs)] bg-bg-3" />
+              <span className="h-3 flex-1 rounded bg-bg-3" style={{ maxWidth: `${80 - i * 15}%` }} />
+            </div>
+          ))}
       </div>
+      {error && <p className="border-t border-line px-3 py-2 text-[12px] text-fg-2">{error}</p>}
     </div>
   );
 }
+
+export const EngineLines = memo(EngineLinesImpl);

@@ -1,158 +1,90 @@
 'use client';
 
-import { useRef, useState, useMemo } from 'react';
-import {
-  AreaChart,
-  Area,
-  XAxis,
-  YAxis,
-  ReferenceLine,
-  ReferenceDot,
-  Tooltip,
-  ResponsiveContainer,
-} from 'recharts';
+import { memo, useMemo, useRef, useState } from 'react';
 import type { MoveEval } from '@/types';
+import { CLASSIFICATION_COLOR } from './ClassificationIcon';
+import { BAD, MATE, formatEval } from '@/lib/chess';
 
 interface Props {
   moves: MoveEval[];
-  selectedPly: number | null;
-  onSelectPly: (ply: number | null) => void;
+  cursor: number;
+  onSelect: (cursor: number) => void;
+  height?: number;
 }
 
-interface DataPoint {
-  ply: number;
-  label: string;
-  eval: number;
-  clampedEval: number;
+const W = 1000; // viewBox width; the SVG stretches to its container
+
+/** Map an eval to y in [0, 1] (0 = top, White winning). Soft-clipped so ±5 pawns fills the chart. */
+function yOf(cp: number) {
+  const c = cp >= MATE ? 1200 : cp <= -MATE ? -1200 : cp;
+  const t = 2 / (1 + Math.exp(-c / 260)) - 1; // −1…1
+  return 0.5 - t * 0.46;
 }
 
-function clamp(cp: number): number {
-  return Math.max(-800, Math.min(800, cp));
-}
+function EvalGraphImpl({ moves, cursor, onSelect, height = 96 }: Props) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [hover, setHover] = useState<number | null>(null);
+  const n = moves.length;
 
-function formatEval(cp: number): string {
-  if (cp >= 10000)  return `M${cp - 10000}`;
-  if (cp <= -10000) return `-M${-cp - 10000}`;
-  return (cp >= 0 ? '+' : '') + (cp / 100).toFixed(2);
-}
+  const { area, line, dots } = useMemo(() => {
+    const pts = [0, ...moves.map((m) => m.eval)].map((cp, i) => [n ? (i / n) * W : 0, yOf(cp) * height] as const);
+    const line = pts.map(([x, y], i) => `${i ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`).join('');
+    const area = `${line}L${W},${height}L0,${height}Z`;
+    const dots = moves
+      .map((m, i) => ({ m, i: i + 1 }))
+      .filter(({ m }) => m.classification && (BAD.has(m.classification) || m.classification === 'brilliant' || m.classification === 'great'))
+      .map(({ m, i }) => ({ x: pts[i][0], y: pts[i][1], color: CLASSIFICATION_COLOR[m.classification!], i }));
+    return { area, line, dots };
+  }, [moves, n, height]);
 
-const CHART_MARGIN_LEFT  = 0;
-const CHART_MARGIN_RIGHT = 4;
-
-export function EvalGraph({ moves, selectedPly, onSelectPly }: Props) {
-  const overlayRef = useRef<HTMLDivElement>(null);
-  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
-
-  const data = useMemo<DataPoint[]>(() => [
-    { ply: 0, label: 'Start', eval: 0, clampedEval: 0 },
-    ...moves.map((m) => ({
-      ply: m.ply,
-      label: `${Math.ceil(m.ply / 2)}. ${m.san}`,
-      eval: m.eval,
-      clampedEval: clamp(m.eval),
-    })),
-  ], [moves]);
-
-  function idxFromMouseX(clientX: number): number {
-    if (!overlayRef.current) return 0;
-    const rect = overlayRef.current.getBoundingClientRect();
-    const usableWidth = rect.width - CHART_MARGIN_LEFT - CHART_MARGIN_RIGHT;
-    const x = clientX - rect.left - CHART_MARGIN_LEFT;
-    const ratio = Math.max(0, Math.min(1, x / usableWidth));
-    return Math.round(ratio * (data.length - 1));
+  function idxAt(clientX: number) {
+    const r = ref.current!.getBoundingClientRect();
+    return Math.round(Math.max(0, Math.min(1, (clientX - r.left) / r.width)) * n);
   }
 
-  const hoverPoint = hoverIdx !== null ? data[hoverIdx] : null;
+  const shown = hover ?? cursor;
+  const hoverMove = hover != null && hover > 0 ? moves[hover - 1] : null;
+  const pct = (i: number) => (n ? (i / n) * 100 : 0);
 
   return (
     <div
-      className="border rounded-lg p-4"
-      style={{ backgroundColor: 'var(--bg-2)', borderColor: 'var(--line-strong)' }}
+      ref={ref}
+      className="relative cursor-pointer touch-none select-none overflow-hidden rounded-[var(--r-sm)] bg-[#2b2b30]"
+      style={{ height }}
+      onPointerMove={(e) => setHover(idxAt(e.clientX))}
+      onPointerLeave={() => setHover(null)}
+      onPointerDown={(e) => onSelect(idxAt(e.clientX))}
+      role="slider"
+      aria-label="Evaluation graph"
+      aria-valuemin={0}
+      aria-valuemax={n}
+      aria-valuenow={cursor}
+      tabIndex={-1}
     >
-      <p className="text-xs text-zinc-500 uppercase tracking-widest mb-3">Evaluation</p>
-      <div className="relative">
-        <ResponsiveContainer width="100%" height={140}>
-          <AreaChart
-            data={data}
-            margin={{ top: 4, right: CHART_MARGIN_RIGHT, left: -20, bottom: 0 }}
-          >
-            <defs>
-              <linearGradient id="white-grad" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="5%" stopColor="#e4e4e7" stopOpacity={0.6} />
-                <stop offset="95%" stopColor="#e4e4e7" stopOpacity={0.05} />
-              </linearGradient>
-              <linearGradient id="black-grad" x1="0" y1="1" x2="0" y2="0">
-                <stop offset="5%" stopColor="#27272a" stopOpacity={0.8} />
-                <stop offset="95%" stopColor="#27272a" stopOpacity={0.1} />
-              </linearGradient>
-            </defs>
-
-            <XAxis dataKey="ply" hide />
-            <YAxis domain={[-800, 800]} hide />
-            <ReferenceLine y={0} stroke="#3f3f46" strokeWidth={1} />
-
-            {selectedPly !== null && (() => {
-              const pt = data.find(d => d.ply === selectedPly);
-              return pt ? (
-                <>
-                  <ReferenceLine x={selectedPly} stroke="#a1a1aa" strokeWidth={1} strokeDasharray="3 3" />
-                  <ReferenceDot x={selectedPly} y={pt.clampedEval} r={4} fill="#fff" stroke="#a1a1aa" strokeWidth={1.5} />
-                </>
-              ) : null;
-            })()}
-
-            {hoverPoint && hoverPoint.ply !== selectedPly && (
-              <ReferenceLine x={hoverPoint.ply} stroke="#71717a" strokeWidth={1} />
-            )}
-
-            <Tooltip content={() => null} />
-
-            <Area
-              type="monotone"
-              dataKey={(d: DataPoint) => (d.clampedEval >= 0 ? d.clampedEval : 0)}
-              stroke="#e4e4e7"
-              strokeWidth={1.5}
-              fill="url(#white-grad)"
-              isAnimationActive
-              animationDuration={200}
-            />
-            <Area
-              type="monotone"
-              dataKey={(d: DataPoint) => (d.clampedEval <= 0 ? d.clampedEval : 0)}
-              stroke="#52525b"
-              strokeWidth={1.5}
-              fill="url(#black-grad)"
-              isAnimationActive
-              animationDuration={200}
-            />
-          </AreaChart>
-        </ResponsiveContainer>
-
-        <div
-          ref={overlayRef}
-          className="absolute inset-0 cursor-pointer"
-          onMouseMove={(e) => setHoverIdx(idxFromMouseX(e.clientX))}
-          onMouseLeave={() => setHoverIdx(null)}
-          onClick={(e) => {
-            const idx = idxFromMouseX(e.clientX);
-            const ply = data[idx]?.ply ?? null;
-            onSelectPly(ply === 0 ? null : ply);
-          }}
+      <svg viewBox={`0 0 ${W} ${height}`} preserveAspectRatio="none" className="absolute inset-0 h-full w-full">
+        <path d={area} fill="#ececec" />
+        <path d={line} fill="none" stroke="#bdbdbd" strokeWidth={1} vectorEffect="non-scaling-stroke" />
+        <line x1={0} x2={W} y1={height / 2} y2={height / 2} stroke="rgb(128 128 128 / 0.45)" strokeWidth={1} vectorEffect="non-scaling-stroke" />
+      </svg>
+      {/* Overlays in CSS pixels so dots stay round */}
+      <div className="pointer-events-none absolute inset-y-0 w-px bg-[var(--fg-2)]" style={{ left: `${pct(shown)}%` }} />
+      {dots.map((d) => (
+        <span
+          key={d.i}
+          className="pointer-events-none absolute h-[7px] w-[7px] -translate-x-1/2 -translate-y-1/2 rounded-full ring-2 ring-[#1a1a1d]"
+          style={{ left: `${pct(d.i)}%`, top: d.y, backgroundColor: d.color }}
         />
-
-        {hoverPoint && (
-          <div
-            className="absolute top-1 pointer-events-none bg-zinc-900 border border-zinc-700 rounded px-2 py-1 text-xs z-10"
-            style={{
-              left: `${((hoverIdx! / (data.length - 1)) * 100).toFixed(1)}%`,
-              transform: 'translateX(-50%)',
-            }}
-          >
-            <p className="text-zinc-400">{hoverPoint.label}</p>
-            <p className="tnum text-white font-mono">{formatEval(hoverPoint.eval)}</p>
-          </div>
-        )}
-      </div>
+      ))}
+      {hoverMove && (
+        <div
+          className="tnum pointer-events-none absolute top-1.5 z-10 rounded-[var(--r-xs)] bg-bg-0/90 px-1.5 py-0.5 font-mono text-[11px] text-fg-0 shadow"
+          style={{ left: `clamp(4px, calc(${pct(hover!)}% - 34px), calc(100% - 72px))` }}
+        >
+          {hoverMove.san} {formatEval(hoverMove.eval)}
+        </div>
+      )}
     </div>
   );
 }
+
+export const EvalGraph = memo(EvalGraphImpl);

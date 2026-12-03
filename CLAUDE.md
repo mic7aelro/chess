@@ -14,7 +14,7 @@ Mercury is a chess game analysis tool that analyses games move-by-move using Sto
 
 | Layer    | Technology |
 |----------|------------|
-| Frontend | Next.js 15, React 19, TypeScript, Tailwind CSS, react-chessboard, chess.js, Recharts, lucide-react |
+| Frontend | Next.js 16, React 19, TypeScript, Tailwind CSS 4, zustand, react-chessboard, chess.js, lucide-react |
 | Backend  | Python 3.12+, FastAPI 0.115, Uvicorn, python-chess, Motor (async MongoDB), python-dotenv, requests |
 | Database | MongoDB Atlas — `chess` DB with `folders`, `games`, `analyses`, `repertoire` collections |
 | Engine   | Stockfish via UCI (python-chess bridge) |
@@ -35,7 +35,8 @@ chess/
 │   │   ├── analysis.py          # /api/analysis/ — batch, streaming SSE, eval, best-move, opening
 │   │   └── library.py           # /library/ — folders + games CRUD
 │   └── services/
-│       └── engine.py            # Stockfish, classification, accuracy, Elo
+│       ├── engine.py            # Stockfish pool, live analysis, review pipeline
+│       └── classify.py          # Classification, SEE sacrifice detection, accuracy (tested in backend/tests)
 ├── docs/
 │   ├── TODO.md                  # Roadmap and backlog
 │   ├── FRONTEND_SPEC.md
@@ -44,20 +45,24 @@ chess/
 ├── frontend/
 │   ├── src/
 │   │   ├── app/
-│   │   │   ├── page.tsx         # Root — all state, SSE analysis, explore mode
+│   │   │   ├── page.tsx         # App shell: rail / mobile tabs, view switch, keyboard shortcuts
 │   │   │   ├── layout.tsx
-│   │   │   └── globals.css
+│   │   │   └── globals.css      # Design tokens + primitives (.btn, .card, .field, .segmented, .move-cell)
+│   │   ├── store/               # zustand: review.ts (game, cursor, side line, review run), play.ts, live.ts
+│   │   ├── views/               # ReviewBoard / ReviewPanel, PlayView (board + panel per view)
 │   │   ├── components/
-│   │   │   ├── BoardPanel.tsx   # Chessboard, eval bar, highlights
-│   │   │   ├── EngineLines.tsx  # Top engine lines with SVG piece icons
-│   │   │   ├── EvalGraph.tsx    # Recharts area chart, click-to-navigate
-│   │   │   ├── MoveList.tsx     # Move list with inline explore branches
-│   │   │   ├── AccuracyCards.tsx
-│   │   │   ├── EvalBar.tsx
-│   │   │   ├── LibraryPanel.tsx # Folder/game browser, save/load
-│   │   │   └── PgnInput.tsx
+│   │   │   ├── Board.tsx        # react-chessboard wrapper: highlights, arrows, classification badge
+│   │   │   ├── BoardArea.tsx    # Player strips + eval bar + board + nav, sized by ResizeObserver
+│   │   │   ├── EngineLines.tsx  # Live engine lines (click a line to play it as a side line)
+│   │   │   ├── EvalGraph.tsx    # Hand-rolled SVG eval graph, scrub/click to navigate
+│   │   │   ├── MoveList.tsx     # Move list with inline side line
+│   │   │   ├── ReviewSummary.tsx# Accuracy, played-like rating, classification counts
+│   │   │   ├── LibraryPanel.tsx # Folder/game browser (lite listing, analysis fetched on open)
+│   │   │   ├── SaveDialog.tsx, Dialog.tsx, EvalBar.tsx, RepertoirePanel.tsx, Toast.tsx
 │   │   ├── lib/
-│   │   │   └── library.ts       # API calls for library endpoints
+│   │   │   ├── api.ts           # SSE client (review + live), engine/opening/tablebase calls
+│   │   │   ├── chess.ts         # FEN/SAN helpers, eval formatting, classification labels
+│   │   │   └── library.ts       # Library + repertoire endpoints
 │   │   └── types/
 │   │       └── index.ts         # Shared TypeScript interfaces
 │   └── package.json
@@ -72,18 +77,18 @@ chess/
 - **Full game review** — paste PGN → SSE streaming analysis with progress bar
 - **Move classification** — Book, Brilliant, Great, Best, Excellent, Good, Inaccuracy, Mistake, Miss, Blunder
 - **Win-probability model** — `P(win) = 1 / (1 + 10^(−cp/400))` — mirrors Chess.com approach
-- **Brilliant detection** — two paths: material sacrifice (net ≥ 200cp, piece hanging, no recapture) or surprising quiet queen move
+- **Brilliant detection** — SEE-verified piece sacrifice (≥ 200cp net) that is the engine's move, in an undecided position (see docs/move-classifications.md)
 - **Great detection** — only viable resource; WP gap to second-best > 25%; contested position
 - **Miss detection** — had ≥ 85% WP, dropped below 75%, lost ≥ 20% WP
-- **Accuracy score** — `exp(−0.003 × avg_loss)`, book moves excluded, cp_loss capped at 600
+- **Accuracy score** — lichess AccuracyPercent (win%-based, volatility-weighted + harmonic mean), book moves excluded
 - **Elo estimation** — interpolated across fixed breakpoints from accuracy %
 - **Opening detection** — Lichess Masters → Lichess general DB fallback; book moves marked, excluded from accuracy
 - **SSE streaming** — `/api/analysis/stream` streams progress events then final result
-- **Interactive eval** — `/api/analysis/eval` uses persistent engine instance (no per-request startup)
+- **Live analysis** — `GET /api/analysis/live?fen=` streams engine lines per depth (SSE); a newer request or a disconnect stops the search
 - **Best move endpoint** — `/api/analysis/best-move` for play-vs-engine
 - **Tablebase probe** — `/api/analysis/tablebase` proxies Lichess Syzygy (≤7 pieces); shown inline with DTM/DTZ
-- **Explore mode** — drag pieces in analysis to branch; `ExploreFrame` stack; Esc to return
-- **Progressive deepening** — sequential eval requests (depth steps) updating engine lines live
+- **Side lines** — drag pieces, click an engine line, or "Best: …" on a mistake to branch; Esc to return
+- **Live engine** — one SSE stream per position (debounced 90 ms, aborted on navigation)
 - **Library** — save/load games with folder organisation, stored in MongoDB Atlas
 - **Free play mode** — play from start position, then hit Review to analyse
 
@@ -92,11 +97,10 @@ chess/
 ## Backend: Key Implementation Details
 
 ### Engine (`services/engine.py`)
-- `ANALYSIS_DEPTH = 18` — depth for batch game analysis (deterministic)
-- `SURPRISE_DEPTH = depth 5` — shallow pass to detect non-obvious moves
-- `ENGINE_THREADS = 4`, `ENGINE_HASH_MB = 256` — tune for hardware
-- Persistent `_eval_engine` singleton for interactive eval (avoids per-request startup)
-- `_eval_lock` (threading.Lock) guards shared engine access
+- `ANALYSIS_DEPTH = 18` — batch review depth; every position searched in parallel on `ENGINE_WORKERS` single-thread engines, hash cleared per position (deterministic)
+- `ENGINE_THREADS` (default cpus−1, max 12) — live-analysis threads, and the default for `ENGINE_WORKERS`
+- `ENGINE_HASH_MB = 256` (live engine), `WORKER_HASH_MB = 64` (per batch worker) — safe defaults; raise in backend/.env
+- Async python-chess engines; disconnecting from `/stream` cancels the review
 
 ### Classification thresholds (WP loss)
 | Classification | Threshold |
@@ -122,22 +126,20 @@ chess/
 
 ## Frontend: Key Implementation Details
 
-### State (all in `page.tsx`)
-| State | Description |
-|-------|-------------|
-| `result` | Full `AnalysisResult` from backend |
-| `selectedPly` | Currently viewed move |
-| `exploreStack` | History of explore positions |
-| `exploreFrame` | Current explore position |
-| `deepLines` | Live engine lines from progressive deepening |
-| `panelState` | `menu | paste | analysis | freeplay | library` |
+### State (zustand, `src/store/`)
+| Store | Holds |
+|-------|-------|
+| `useReview` | `view`, `result`, `pgn`, `reviewId`, `cursor` (0 = start, i = after move i), `branch`/`branchIdx` (side line), review run status |
+| `usePlay` | play-vs-engine phase, colour, level, frames, engine thinking |
+| `useLive` | live engine output for the position on screen (`useLiveEngine(fen)` drives it) |
 
-### Panel states
-- `menu` — landing screen
-- `paste` — PGN input + Analyse button
-- `analysis` — full review UI
-- `freeplay` — free play with move history + Review button
-- `library` — folder/game browser
+Components subscribe with `useShallow` selectors so a new engine depth re-renders only the eval bar and lines.
+
+### Views
+- `review` — analysis board / import → review report, eval graph, moves, side lines
+- `play` — play Stockfish, then send the game to review
+- `library` — saved games (board keeps showing the current review)
+- `repertoire` — opening repertoire builder and drills
 
 ### API base URL
 Set via `NEXT_PUBLIC_API_URL` env var (falls back to `http://localhost:8000`).
@@ -153,7 +155,8 @@ Set via `NEXT_PUBLIC_API_URL` env var (falls back to `http://localhost:8000`).
 | `CORS_ORIGINS` | `https://chess.mic7aelr.com` |
 | `PORT` | `8000` — must match Railway public networking port |
 | `LICHESS_TOKEN` | Optional — higher Lichess API rate limits |
-| `ENGINE_THREADS` | `2` — tune to Railway vCPU count |
+| `ENGINE_THREADS` | `2` — tune to Railway vCPU count (also the default batch worker count) |
+| `ENGINE_HASH_MB` | Optional — live engine hash, default 256 |
 
 ### Frontend (Vercel)
 | Var | Description |
