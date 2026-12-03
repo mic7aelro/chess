@@ -62,6 +62,26 @@ interface ReviewState {
 
 let reviewAbort: AbortController | null = null;
 
+const NO_STATS = { white: { accuracy: 0, elo: 0 }, black: { accuracy: 0, elo: 0 }, initial_lines: [] };
+
+/** A game's moves with no analysis yet (for stepping through, or to show while a review runs). Error text if unreadable. */
+function unanalysed(text: string): AnalysisResult | string {
+  const chess = new Chess();
+  try {
+    // chess.js rejects back-to-back comments (Lichess annotations); they don't matter for the moves.
+    chess.loadPgn(text.replace(/\{[^}]*\}/g, ' ').replace(/^;.*$/gm, ''));
+  } catch {
+    return 'Couldn’t read that PGN.';
+  }
+  const history = chess.history({ verbose: true });
+  if (!history.length) return 'No moves found in that PGN.';
+  const moves: MoveEval[] = history.map((m, i) => ({
+    ply: i + 1, san: m.san, uci: m.lan, from_sq: m.from, to_sq: m.to, eval: 0, cp_loss: 0,
+    classification: null, is_book: false, fen: m.after, top_lines: [], alt_lines: [],
+  }));
+  return { headers: chess.getHeaders() as Record<string, string>, starting_fen: history[0].before, moves, ...NO_STATS };
+}
+
 export const useReview = create<ReviewState>((set, get) => ({
   view: 'review',
   result: null,
@@ -185,7 +205,15 @@ export const useReview = create<ReviewState>((set, get) => ({
     reviewAbort?.abort();
     const controller = new AbortController();
     reviewAbort = controller;
-    set({ running: true, progress: null, error: null, pgn, view: 'review' });
+    // Show the game being reviewed right away (unless it is already on the board); the analysis replaces it when done.
+    const showing = get().result && get().pgn.trim() === pgn;
+    const preview = showing ? null : unanalysed(pgn);
+    set({
+      running: true, progress: null, error: null, pgn, view: 'review',
+      ...(preview && typeof preview !== 'string'
+        ? { result: preview, quickLoaded: true, cursor: 0, branch: null, branchIdx: -1, animate: false }
+        : {}),
+    });
     try {
       const opts = { signal: controller.signal, onProgress: (progress: ReviewProgress) => set({ progress }) };
       // Stockfish on this device; the server only if the engine can't load here.
@@ -197,7 +225,10 @@ export const useReview = create<ReviewState>((set, get) => ({
         : await streamReview(pgn, opts);
       if (controller.signal.aborted) return;
       const reviewId = get().reviewId;
+      // Keep the user's place if they were stepping through this game while it was reviewed.
+      const keep = get().pgn === pgn && !get().branch ? get().cursor : 0;
       get().load(result, { pgn, reviewId });
+      if (keep) set({ cursor: Math.min(keep, result.moves.length) });
       if (reviewId) updateReviewAnalysis(reviewId, result).catch(() => {});
     } catch (e) {
       if (controller.signal.aborted) return;
@@ -219,27 +250,18 @@ export const useReview = create<ReviewState>((set, get) => ({
   openPgn: (raw, { review = false, flipped } = {}) => {
     const text = raw.trim();
     if (!text) return 'Nothing to open.';
-    const empty = { white: { accuracy: 0, elo: 0 }, black: { accuracy: 0, elo: 0 }, initial_lines: [] };
     const parts = text.split(/\s+/);
     if (parts.length >= 4 && parts[0].split('/').length === 8) {
       try {
         const fen = new Chess(text).fen();
         get().cancelReview();
-        get().load({ headers: {}, starting_fen: fen, moves: [], ...empty }, { pgn: '', quick: true });
+        get().load({ headers: {}, starting_fen: fen, moves: [], ...NO_STATS }, { pgn: '', quick: true });
         if (flipped != null) set({ flipped });
         return null;
       } catch { return 'That FEN isn’t a legal position.'; }
     }
-    let chess: Chess;
-    try {
-      chess = new Chess();
-      // chess.js rejects back-to-back comments (Lichess annotations); they don't matter for the moves.
-      chess.loadPgn(text.replace(/\{[^}]*\}/g, ' ').replace(/^;.*$/gm, ''));
-    } catch {
-      return 'Couldn’t read that PGN.';
-    }
-    const history = chess.history({ verbose: true });
-    if (!history.length) return 'No moves found in that PGN.';
+    const game = unanalysed(text);
+    if (typeof game === 'string') return game;
     // A game from outside must never overwrite the analysis of a library game that was open before.
     set({ reviewId: null, ...(flipped != null ? { flipped } : {}) });
     if (review) {
@@ -247,14 +269,7 @@ export const useReview = create<ReviewState>((set, get) => ({
       return null;
     }
     get().cancelReview();
-    const moves: MoveEval[] = history.map((m, i) => ({
-      ply: i + 1, san: m.san, uci: m.lan, from_sq: m.from, to_sq: m.to, eval: 0, cp_loss: 0,
-      classification: null, is_book: false, fen: m.after, top_lines: [], alt_lines: [],
-    }));
-    get().load(
-      { headers: chess.getHeaders() as Record<string, string>, starting_fen: history[0].before, moves, ...empty },
-      { pgn: text, quick: true },
-    );
+    get().load(game, { pgn: text, quick: true });
     return null;
   },
 }));
