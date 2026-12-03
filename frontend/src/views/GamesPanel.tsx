@@ -96,6 +96,16 @@ function WorldChampionship() {
     return () => clearInterval(id);
   }, [live, load]);
 
+  // Refetch when the next game is due to start, so an open tab picks it up and starts polling.
+  const nextStart = data?.games.find((g) => !g.finished && !g.ongoing && g.startsAt)?.startsAt ?? null;
+  useEffect(() => {
+    if (live || nextStart == null) return;
+    const wait = nextStart - Date.now() + 60_000;
+    if (wait > 2 ** 31 - 1) return; // setTimeout overflows beyond ~24.8 days
+    const id = setTimeout(() => load(), Math.max(wait, POLL_MS));
+    return () => clearTimeout(id);
+  }, [live, nextStart, data, load]); // data: re-arm after each fetch while the game is overdue
+
   // Most recent (or live) game first; games not yet started follow in schedule order.
   const started = (g: BroadcastGame) => g.ongoing || (g.plies > 0 && !!g.pgn);
   const played = data ? data.games.filter(started).reverse() : [];
