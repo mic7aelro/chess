@@ -36,6 +36,8 @@ const BAR = 20;
 function BoardAreaImpl(p: Props) {
   const ref = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState(0);
+  /** Player strips and controls grow with the board on big screens, so they stay in proportion (CSS zoom: their own heights scale too). */
+  const [k, setK] = useState(1);
   const showEval = p.showEval ?? true;
 
   useLayoutEffect(() => {
@@ -45,9 +47,11 @@ function BoardAreaImpl(p: Props) {
       const { width, height } = el.getBoundingClientRect();
       const mobile = window.innerWidth < 768;
       const w = width - (showEval ? BAR + GAP : 0);
-      const reserved = STRIP * 2 + CONTROLS + GAP * 3;
+      const scale = mobile ? 1 : Math.min(1.4, Math.max(1, height / 1000));
+      const reserved = (STRIP * 2 + CONTROLS) * scale + GAP * 3;
       const h = mobile ? Math.max(w, 0) : height - reserved;
-      setSize(Math.max(200, Math.floor(Math.min(w, h, 920))));
+      setK(scale);
+      setSize(Math.max(200, Math.floor(Math.min(w, h))));
     };
     measure();
     const ro = new ResizeObserver(measure);
@@ -59,7 +63,7 @@ function BoardAreaImpl(p: Props) {
     <div ref={ref} className="flex h-full w-full items-center justify-center">
       {size > 0 && (
         <div className="flex flex-col" style={{ gap: GAP, width: size + (showEval ? BAR + GAP : 0) }}>
-          <Strip player={p.top} offset={showEval} />
+          <Strip player={p.top} offset={showEval} k={k} />
           <div className="flex" style={{ gap: GAP }}>
             {showEval && <EvalBar cp={p.evalCp ?? null} height={size} orientation={p.orientation} />}
             <Board
@@ -74,8 +78,8 @@ function BoardAreaImpl(p: Props) {
               interactive={p.interactive}
             />
           </div>
-          <Strip player={p.bottom} offset={showEval} />
-          <div className="flex items-center justify-between" style={{ height: CONTROLS, paddingLeft: showEval ? BAR + GAP : 0 }}>
+          <Strip player={p.bottom} offset={showEval} k={k} />
+          <div className="flex items-center justify-between" style={{ height: CONTROLS, paddingLeft: showEval ? (BAR + GAP) / k : 0, zoom: k }}>
             <div className="min-w-0 flex-1 truncate text-[12px] text-fg-2">{p.footer}</div>
             <div className="flex items-center gap-0.5">
               {p.nav && (
@@ -97,9 +101,9 @@ function BoardAreaImpl(p: Props) {
   );
 }
 
-function Strip({ player, offset }: { player?: PlayerInfo | null; offset: boolean }) {
+function Strip({ player, offset, k }: { player?: PlayerInfo | null; offset: boolean; k: number }) {
   return (
-    <div className="flex items-center gap-2" style={{ height: STRIP, paddingLeft: offset ? BAR + GAP : 0 }}>
+    <div className="flex items-center gap-2" style={{ height: STRIP, paddingLeft: offset ? (BAR + GAP) / k : 0, zoom: k }}>
       {player && (
         <>
           <span className={`h-2 w-2 shrink-0 rounded-full transition-colors ${player.active ? 'bg-pos' : 'bg-transparent'}`} />
