@@ -5,14 +5,17 @@ import { AlertCircle, CheckCircle2, Info, X } from 'lucide-react';
 
 export type ToastType = 'info' | 'error' | 'success';
 
+export interface ToastAction { label: string; onClick: () => void }
+
 interface Toast {
   id: number;
   message: string;
   type: ToastType;
+  action?: ToastAction;
 }
 
 interface ToastContextValue {
-  toast: (message: string, type?: ToastType) => void;
+  toast: (message: string, type?: ToastType, action?: ToastAction) => void;
 }
 
 const ToastContext = createContext<ToastContextValue>({ toast: () => {} });
@@ -36,10 +39,10 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  const toast = useCallback((message: string, type: ToastType = 'info') => {
+  const toast = useCallback((message: string, type: ToastType = 'info', action?: ToastAction) => {
     const id = ++uid;
-    setToasts((prev) => [...prev.slice(-2), { id, message, type }]);
-    setTimeout(() => dismiss(id), type === 'error' ? 6000 : 3500);
+    setToasts((prev) => [...prev.slice(-2), { id, message, type, action }]);
+    setTimeout(() => dismiss(id), action ? 12000 : type === 'error' ? 6000 : 3500);
   }, [dismiss]);
 
   return (
@@ -57,6 +60,11 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
           >
             <span className="shrink-0">{ICON[t.type]}</span>
             <span className="min-w-0 flex-1">{t.message}</span>
+            {t.action && (
+              <button type="button" className="btn btn-secondary btn-sm shrink-0" onClick={() => { t.action!.onClick(); dismiss(t.id); }}>
+                {t.action.label}
+              </button>
+            )}
             <button type="button" onClick={() => dismiss(t.id)} className="icon-btn !h-7 !w-7 shrink-0" aria-label="Dismiss">
               <X size={14} />
             </button>

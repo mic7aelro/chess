@@ -169,11 +169,15 @@ export async function fetchArchives(username: string, signal?: AbortSignal): Pro
     .reverse();
 }
 
-/** Standard-chess games in one monthly archive, newest first. Past months are cached. */
-export async function fetchMonth(month: ArchiveMonth, signal?: AbortSignal): Promise<ChessComGame[]> {
-  const cached = monthCache.get(month.url);
+/**
+ * Standard-chess games in one monthly archive, newest first. Past months are cached.
+ * `fresh` revalidates with chess.com (a cheap 304 when nothing changed) instead of trusting the HTTP cache.
+ */
+export async function fetchMonth(month: ArchiveMonth, signal?: AbortSignal, { fresh = false } = {}): Promise<ChessComGame[]> {
+  const cached = fresh ? undefined : monthCache.get(month.url);
   if (cached) return cached;
-  const res = await fetch(month.url, { signal });
+  const res = await fetch(month.url, { signal, cache: fresh ? 'no-cache' : 'default' });
+  if (res.status === 404) return []; // no games that month
   if (!res.ok) throw new Error(`chess.com returned ${res.status}`);
   const { games } = (await res.json()) as {
     games: {
@@ -198,8 +202,24 @@ export async function fetchMonth(month: ArchiveMonth, signal?: AbortSignal): Pro
     .reverse();
   const now = new Date();
   const current = month.year === now.getUTCFullYear() && month.month === now.getUTCMonth() + 1;
-  if (!current) monthCache.set(month.url, list);
+  if (!current && !fresh) monthCache.set(month.url, list);
   return list;
+}
+
+/**
+ * A player's most recent games, newest first: this month's archive, plus last month's on the first
+ * day of a month (a game finished just before midnight UTC lands there).
+ */
+export async function fetchRecentGames(username: string, signal?: AbortSignal): Promise<ChessComGame[]> {
+  const now = new Date();
+  const month = (d: Date): ArchiveMonth => {
+    const year = d.getUTCFullYear(), m = d.getUTCMonth() + 1;
+    return { url: `${CHESSCOM}/${encodeURIComponent(username.trim().toLowerCase())}/games/${year}/${String(m).padStart(2, '0')}`, year, month: m };
+  };
+  const months = [month(now)];
+  if (now.getUTCDate() === 1) months.push(month(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1))));
+  const lists = await Promise.all(months.map((m) => fetchMonth(m, signal, { fresh: true })));
+  return lists.flat().sort((a, b) => b.endTime - a.endTime);
 }
 
 /** "…/openings/Modern-Defense-3.Nc3-Bg7-4.Nf3-Nc6" → "Modern Defense". */

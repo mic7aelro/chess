@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ExternalLink, Loader2, RefreshCw, Sparkles } from 'lucide-react';
 import { PanelHeader } from '@/components/PanelHeader';
+import { CHESSCOM_USER_KEY, setAutoOpen, useAutoOpenEnabled } from '@/lib/autoOpen';
 import { useToast } from '@/components/Toast';
 import { useReview } from '@/store/review';
 import {
@@ -23,7 +24,7 @@ import { networkError, useOnline } from '@/lib/online';
 
 type Tab = 'wc' | 'chesscom';
 const TAB_KEY = 'games-tab';
-const USER_KEY = 'chesscom-username';
+const USER_KEY = CHESSCOM_USER_KEY;
 
 export function GamesPanel() {
   const [tab, setTab] = useState<Tab>(() =>
@@ -343,6 +344,8 @@ function ChessCom() {
 
       {error && <ErrorNote message={error} />}
 
+      {player && <AutoOpenSwitch />}
+
       {player && months.length === 0 && !loading && (
         <p className="px-3 py-6 text-center text-[13px] text-fg-3">No games on chess.com yet.</p>
       )}
@@ -390,6 +393,20 @@ function ChessCom() {
         </p>
       )}
     </div>
+  );
+}
+
+/** On by default: a game you finish on chess.com opens here and starts its review (see lib/autoOpen). */
+function AutoOpenSwitch() {
+  const on = useAutoOpenEnabled();
+  return (
+    <label className="flex cursor-pointer items-start gap-2.5 rounded-[var(--r-sm)] px-1 py-0.5 text-[12.5px] text-fg-1">
+      <input type="checkbox" className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--fg-0)]" checked={on} onChange={(e) => setAutoOpen(e.target.checked)} />
+      <span>
+        Open my new games automatically
+        <span className="block text-[11.5px] text-fg-3">When you finish a game on chess.com, it opens here and the review starts — just switch back to this tab or app.</span>
+      </span>
+    </label>
   );
 }
 

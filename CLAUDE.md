@@ -99,6 +99,7 @@ chess/
 - **Free play mode** — play from start position, then hit Review to analyse
 - **World Championship 2026** — Games view loads Gukesh–Sindarov live from the Lichess broadcast (`WORLD_CHAMPIONSHIP.tourId` in `lib/sources.ts`), shows the match score, polls every 60 s while a game is live; one click reviews a game
 - **Chess.com import** — Games view fetches a player's monthly archives from the chess.com public API (CORS-enabled, straight from the browser); username remembered in localStorage, board oriented to the player's colour
+- **Auto-open finished chess.com games** — `lib/autoOpen.ts` (mounted in `page.tsx`): chess.com has no webhooks, so while the site is visible it polls the remembered player's current month (`fetchRecentGames`, `cache: 'no-cache'` → 304 when unchanged): immediately on returning to the tab/app, every 15 s for 3 min, then every 60 s. A game newer than `chesscom-last-seen:<user>` (and < 2 h old) opens and starts its review; during play, a drill or another review it shows a toast with a Review button instead. First run only records a baseline. Toggle in the Chess.com tab (`chesscom-auto-open`, on by default)
 
 ---
 
