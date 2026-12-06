@@ -26,18 +26,32 @@ class FactsTests(unittest.TestCase):
     def test_lines_are_replayed_with_captures_and_material(self):
         from services.coach import facts
         f = facts(REQ)
-        self.assertIn("4.Nxe5 (takes the pawn on e5) 4...Qg5 (attacks the undefended knight on e5, attacks the undefended pawn on g2) "
-                      "5.Nxf7 (takes the pawn on f7, attacks the undefended queen on g5, attacks the undefended rook on h8) "
-                      "5...Qxg2 (takes the pawn on g2, attacks the undefended rook on h1, attacks the undefended pawn on e4)", f)
-        self.assertIn("4.Nxd4 (takes the knight on d4) 4...exd4 (takes the knight on d4) 5.O-O.", f)
-        self.assertIn("eval -1.5 for them", f)
+        self.assertIn("4.Nxe5 (takes the pawn on e5) Qg5 (attacks the undefended pawn on g2) "
+                      "5.Nxf7 (takes the pawn on f7, attacks the undefended rook on h8) "
+                      "Qxg2 (takes the pawn on g2, attacks the undefended pawn on e4) 6.Rf1.", f)
+        self.assertIn("Pieces taken: White loses the pawn on g2; Black loses the pawn on e5, the pawn on f7.", f)
+        self.assertIn("4.Nxd4 (takes the knight on d4) exd4 (takes the knight on d4) 5.O-O.", f)
+        self.assertIn("eval -1.5 for them, clearly worse", f)
         self.assertIn("the player you are coaching", f)
-        self.assertIn("this is a habit", f)
+        self.assertNotIn("Personal model", f)          # the Habit/Slip tag sits beside the explanation already
+
+    def test_attacks_the_next_move_answers_are_left_out(self):
+        from services.coach import _replay
+        import chess
+        # 12.b3? axb3 hits the bishop on a2 (taken back at once), Rxa3 hits the queen (it moves): neither matters.
+        fen = "r1b2rk1/2ppnpp1/2nb1q1p/1p2p3/p3P3/P1PPBN2/BP1N1PPP/R2Q1RK1 w - - 0 12"
+        text, end, lost = _replay(fen, ["b3", "axb3", "Qxb3", "Rxa3", "Qb2"], chess.WHITE)
+        self.assertEqual(text, "12.b3 axb3 (takes the pawn on b3) 13.Qxb3 (takes the pawn on b3, attacks the undefended pawn on b5) "
+                               "Rxa3 (takes the pawn on a3) 14.Qb2")
+        self.assertEqual(lost, {chess.WHITE: ["pawn on b3", "pawn on a3"], chess.BLACK: ["pawn on b3"]})
+        self.assertEqual(end, -1)
+        # On a line's last move nothing answers yet, so the threat stays.
+        self.assertIn("attacks the queen on b3", _replay(fen, ["b3", "axb3", "Qxb3", "Rxa3"], chess.WHITE)[0])
 
     def test_only_winnable_new_targets_are_listed(self):
         from services.coach import _replay
         import chess
-        text, _ = _replay(TRAP, ["Nxe5", "Qg5"], chess.WHITE)
+        text = _replay(TRAP, ["Nxe5", "Qg5"], chess.WHITE)[0]
         self.assertNotIn("pawn on d2", text)          # the queen sees d2, but it is defended four times
         self.assertNotIn("pawn on f7", text)          # 4.Nxe5 hits f7, which the bishop on c4 already attacked
         self.assertNotIn("king", text)
@@ -47,19 +61,20 @@ class FactsTests(unittest.TestCase):
         import chess
         # 4...Nf6 uncovers the bishop on b7 against the undefended rook on h1 (the g2 pawn is gone).
         fen = "rn1qkb1r/pbpppppp/1p6/3n4/8/8/PPPPPP1P/RNBQKBNR b KQkq - 0 4"
-        text, _ = _replay(fen, ["Nf6"], chess.BLACK)
+        text = _replay(fen, ["Nf6"], chess.BLACK)[0]
         self.assertIn("attacks the undefended rook on h1", text)
 
     def test_black_evals_are_from_black_side(self):
         from services.coach import _cp
         import chess
-        self.assertEqual(_cp(-150, chess.BLACK), "+1.5 for them")
+        self.assertEqual(_cp(-150, chess.BLACK), "+1.5 for them, clearly better")
+        self.assertEqual(_cp(-2, chess.WHITE), "0.0, level")
         self.assertEqual(_cp(10003, chess.BLACK), "a forced mate against them")
 
     def test_illegal_line_moves_are_dropped(self):
         from services.coach import _replay
         import chess
-        text, _ = _replay(TRAP, ["Nxe5", "Kxe2"], chess.WHITE)
+        text = _replay(TRAP, ["Nxe5", "Kxe2"], chess.WHITE)[0]
         self.assertEqual(text, "4.Nxe5 (takes the pawn on e5)")
 
 

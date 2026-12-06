@@ -27,16 +27,20 @@ NAMES = {chess.PAWN: "pawn", chess.KNIGHT: "knight", chess.BISHOP: "bishop", che
 
 SYSTEM = """You are a chess coach explaining one move from a player's game review.
 
-You receive verified facts: the position, the move played, its classification, engine evaluations, and the engine's lines replayed move by move with every capture and check, the enemy pieces each move newly attacks (listed only when they could really be won: undefended, or attacked by something cheaper), and the material balance at the end. Explain why the move earned its classification, using only those facts.
+Next to your text the player already sees the classification, the evaluations, the engine's best line and the line after their move. Don't repeat them: give the idea behind them, in words.
+
+You receive verified facts: the position, the move played, its classification, engine evaluations, and the engine's lines replayed move by move with every capture and check, the enemy pieces each move newly attacks (listed only when they could really be won: undefended, or attacked by something cheaper), the pieces each side loses along the line, and the material balance at the end. Explain why the move earned its classification, using only those facts.
 
 Rules:
+- Start with the point: what the move allows (or achieves), named by the one moment in the line that decides it, such as the piece that falls or the fork. Never retell a line move by move: quote at most three moves in all.
+- Then the better move and what it achieves, as the facts show it, in one sentence.
+- Keep the order of events: when the deciding moment comes several moves into a line, say it comes later in the engine's line (e.g. "d4, and later dxe5 hits ..."), never as the move's immediate effect.
+- Describe positions with the words given beside each evaluation (level, slightly better, clearly better, winning); never call a position level when its words say otherwise.
 - Every concrete claim (a piece is lost, a square is attacked, a line wins material, mate follows) must be visible in the facts. Never invent tactics, threats or squares the lines don't show. If the lines don't make the reason concrete, describe it through the evaluation change and the better move instead.
-- Use the attacks to say why a move works or fails (a fork, a hanging piece, a piece left undefended). An attack on the last move of a line is unresolved: say it threatens the piece, not that it wins it.
+- Use the attacks to say why a move works or fails (a fork, a hanging piece, a piece left undefended). Most attacks are answered at once (the piece moves or the attacker is taken): mention only those that change the outcome. An attack on the last move of a line is unresolved: say it threatens the piece, not that it wins it.
 - Material counts cover only the moves shown, and lines are cut short. When a line's material change disagrees with its evaluation, trust the evaluation: never say a move wins material when the evaluation says it loses.
-- Name the better move and what it achieves, as the facts show it.
-- If a "personal model" fact is given, add one short sentence on what it means for the player: a habit (they tend to play this) is worth training; a slip (not their usual choice) was a one-off.
 - Write to the player as "you" when the facts say it is their move; otherwise say White or Black.
-- Two to four sentences, under 80 words, plain prose: no headings, lists or markdown. Use move notation as given (e.g. Rxb3, 27.d4)."""
+- Two or three sentences, under 60 words, plain prose: no headings, lists or markdown. Use move notation as given (e.g. Rxb3, 27.d4)."""
 
 
 def _material(board: chess.Board, colour: chess.Color) -> int:
@@ -49,20 +53,32 @@ def _targets(board: chess.Board, side: chess.Color) -> set[chess.Square]:
             if board.piece_type_at(sq) != chess.KING and board.is_attacked_by(side, sq)}
 
 
-def _new_attacks(before: set[chess.Square], board: chess.Board, side: chess.Color, skip: chess.Square) -> list[str]:
+def _winnable(board: chess.Board, side: chess.Color, sq: chess.Square) -> bool:
+    """Would `side` win material on `sq` by static exchange if it were its move?"""
+    probe = board.copy(stack=False)
+    probe.turn = side
+    probe.ep_square = None
+    return see(probe, sq) > 0
+
+
+def _new_attacks(before: set[chess.Square], board: chess.Board, side: chess.Color, skip: chess.Square,
+                 reply: chess.Move | None = None) -> list[str]:
     """What `side`'s last move newly attacks (moved piece or uncovered line) that it could actually win.
 
     Only targets that static exchange says `side` would win if it were its move: undefended pieces, or ones
     attacked by something cheaper. A queen eyeing a well-defended pawn is not listed, so the model has no
-    idle "attack" to build a threat from.
+    idle "attack" to build a threat from. Nor is an attack the line's next move answers (the piece moves,
+    the attacker is taken, the piece gets defended): models narrate those as if they mattered.
     """
-    probe = board.copy(stack=False)
-    probe.turn = side
-    probe.ep_square = None
+    after = None
+    if reply is not None:
+        after = board.copy(stack=False)
+        after.push(reply)
     found = []
     for sq in _targets(board, side) - before - {skip}:
-        gain = see(probe, sq)
-        if gain <= 0:
+        if not _winnable(board, side, sq):
+            continue
+        if after is not None and (after.piece_at(sq) != board.piece_at(sq) or not _winnable(after, side, sq)):
             continue
         piece = board.piece_type_at(sq)
         name = f"{NAMES[piece]} on {chess.square_name(sq)}"
@@ -71,21 +87,26 @@ def _new_attacks(before: set[chess.Square], board: chess.Board, side: chess.Colo
     return [text for _, text in sorted(found, key=lambda f: -f[0])[:3]]
 
 
-def _replay(fen: str, sans: list[str], mover: chess.Color, max_plies: int = 8) -> tuple[str, int] | None:
-    """A line as numbered moves with what each one does, and the mover's material balance at its end."""
+def _replay(fen: str, sans: list[str], mover: chess.Color, max_plies: int = 8) -> tuple[str, int, dict] | None:
+    """A line as numbered moves with what each one does, the mover's material balance at its end, and the
+    pieces each side loses along it ({colour: ["pawn on a3", ...]})."""
     board = chess.Board(fen)
     parts = []
-    for san in sans[:max_plies]:
+    lost: dict[chess.Color, list[str]] = {chess.WHITE: [], chess.BLACK: []}
+    plies = sans[:max_plies]
+    for i, san in enumerate(plies):
         try:
             move = board.parse_san(san)
         except ValueError:
             break
         side = board.turn
-        num = f"{board.fullmove_number}." if side == chess.WHITE else f"{board.fullmove_number}..."
+        num = f"{board.fullmove_number}." if side == chess.WHITE else (f"{board.fullmove_number}..." if not parts else "")
         notes = []
         captured = board.piece_at(move.to_square) or (board.piece_at(chess.square(chess.square_file(move.to_square), chess.square_rank(move.from_square))) if board.is_en_passant(move) else None)
         if captured:
-            notes.append(f"takes the {NAMES[captured.piece_type]} on {chess.square_name(move.to_square)}")
+            what = f"{NAMES[captured.piece_type]} on {chess.square_name(move.to_square)}"
+            notes.append(f"takes the {what}")
+            lost[captured.color].append(what)
         if move.promotion:
             notes.append(f"promotes to a {NAMES[move.promotion]}")
         before = _targets(board, side)
@@ -95,11 +116,17 @@ def _replay(fen: str, sans: list[str], mover: chess.Color, max_plies: int = 8) -
         else:
             if board.is_check():
                 notes.append("check")
-            notes += _new_attacks(before, board, side, skip=move.to_square)
+            reply = None
+            if i + 1 < len(plies):
+                try:
+                    reply = board.parse_san(plies[i + 1])
+                except ValueError:
+                    pass
+            notes += _new_attacks(before, board, side, skip=move.to_square, reply=reply)
         parts.append(f"{num}{san}" + (f" ({', '.join(notes)})" if notes else ""))
     if not parts:
         return None
-    return " ".join(parts), _material(board, mover)
+    return " ".join(parts), _material(board, mover), lost
 
 
 def _cp(cp: int, mover: chess.Color) -> str:
@@ -107,7 +134,10 @@ def _cp(cp: int, mover: chess.Color) -> str:
     v = cp if mover == chess.WHITE else -cp
     if abs(v) >= 9000:
         return "a forced mate for them" if v > 0 else "a forced mate against them"
-    return f"{v / 100:+.1f} for them"
+    p = abs(v) / 100
+    word = "level" if p < 0.3 else ("slightly " if p < 1.0 else "clearly " if p < 2.5 else "") + (
+        ("better" if p < 2.5 else "winning") if v > 0 else ("worse" if p < 2.5 else "losing"))
+    return "0.0, level" if round(v / 100, 1) == 0 else f"{v / 100:+.1f} for them, {word}"
 
 
 def facts(req: dict) -> str:
@@ -132,13 +162,11 @@ def facts(req: dict) -> str:
             continue
         replay = _replay(req["fen_before"], line["moves"], mover)
         if replay:
-            text, end = replay
-            lines.append(f"{label} (eval {_cp(line['eval'], mover)}): {text}. {side}'s material at the end: {end:+d} (change {end - start:+d}).")
-    habit = req.get("habit")
-    if habit:
-        top = ", ".join(f"{t['san']} {t['p']:.0%}" for t in habit.get("top", [])[:3])
-        kind = "a habit: they tend to play this" if habit["rank"] == 1 or habit["p"] >= 0.25 else "a slip: not their usual choice"
-        lines.append(f"Personal model (trained on this player's own games): it gave {req['played_san']} {habit['p']:.0%} (rank {habit['rank']}); its top picks: {top}. So this is {kind}.")
+            text, end, lost = replay
+            losses = "; ".join(f"{'White' if c == chess.WHITE else 'Black'} loses the {', the '.join(l)}" for c, l in lost.items() if l)
+            lines.append(f"{label} (eval {_cp(line['eval'], mover)}): {text}. Pieces taken: {losses or 'none'}. "
+                         f"{side}'s material at the end: {end:+d} (change {end - start:+d}).")
+    # The Habit/Slip tag is shown beside the explanation, so the personal model is not repeated in it.
     return "\n".join(lines)
 
 
@@ -156,7 +184,7 @@ class CoachUnavailable(Exception):
 
 
 async def explain(req: dict) -> str:
-    key = (req["fen_before"], req["played_san"], bool(req.get("is_player")), bool(req.get("habit")))
+    key = (req["fen_before"], req["played_san"], bool(req.get("is_player")))
     if key in _cache:
         _cache.move_to_end(key)
         return _cache[key]
