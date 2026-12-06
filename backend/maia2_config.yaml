@@ -1,0 +1,8 @@
+# Architecture of the released Maia-2 models (maia2 configs). Loading is strict: a wrong value fails loudly.
+input_channels: 18
+dim_cnn: 256
+dim_vit: 1024
+num_blocks_cnn: 5
+num_blocks_vit: 2
+vit_length: 8
+elo_dim: 128

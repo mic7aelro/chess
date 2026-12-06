@@ -1,0 +1,159 @@
+"""Explain a move in plain language with Claude Haiku, from facts the engine already established.
+
+Language models are poor at calculating chess, so Claude is never asked to find anything: python-chess
+replays Stockfish's lines here and lists exactly what happens in them (moves, captures, checks, material
+at the end, evals). Claude's only job is to put those facts into two or three clear sentences, and the
+prompt forbids anything the facts don't show. Answers are cached per position and move.
+
+Needs ANTHROPIC_API_KEY (or another credential the SDK resolves); without one the endpoint reports 503.
+"""
+from __future__ import annotations
+
+import logging
+import os
+from collections import OrderedDict
+
+import anthropic
+import chess
+
+log = logging.getLogger("coach")
+
+MODEL = os.environ.get("COACH_MODEL", "claude-haiku-5-5")
+EFFORT = os.environ.get("COACH_EFFORT", "low")
+VALUES = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3, chess.ROOK: 5, chess.QUEEN: 9}
+NAMES = {chess.PAWN: "pawn", chess.KNIGHT: "knight", chess.BISHOP: "bishop", chess.ROOK: "rook", chess.QUEEN: "queen", chess.KING: "king"}
+
+SYSTEM = """You are a chess coach explaining one move from a player's game review.
+
+You receive verified facts: the position, the move played, its classification, engine evaluations, and the engine's lines replayed move by move with every capture, check and the material balance at the end. Explain why the move earned its classification, using only those facts.
+
+Rules:
+- Every concrete claim (a piece is lost, a square is attacked, a line wins material, mate follows) must be visible in the facts. Never invent tactics, threats or squares the lines don't show. If the lines don't make the reason concrete, describe it through the evaluation change and the better move instead.
+- Material counts cover only the moves shown, and lines are cut short. When a line's material change disagrees with its evaluation, trust the evaluation: never say a move wins material when the evaluation says it loses.
+- Name the better move and what it achieves, as the facts show it.
+- If a "personal model" fact is given, add one short sentence on what it means for the player: a habit (they tend to play this) is worth training; a slip (not their usual choice) was a one-off.
+- Write to the player as "you" when the facts say it is their move; otherwise say White or Black.
+- Two to four sentences, under 80 words, plain prose: no headings, lists or markdown. Use move notation as given (e.g. Rxb3, 27.d4)."""
+
+
+def _material(board: chess.Board, colour: chess.Color) -> int:
+    return sum(VALUES.get(p.piece_type, 0) * (1 if p.color == colour else -1) for p in board.piece_map().values())
+
+
+def _replay(fen: str, sans: list[str], mover: chess.Color, max_plies: int = 8) -> tuple[str, int] | None:
+    """A line as numbered moves with what each one does, and the mover's material balance at its end."""
+    board = chess.Board(fen)
+    parts = []
+    for san in sans[:max_plies]:
+        try:
+            move = board.parse_san(san)
+        except ValueError:
+            break
+        num = f"{board.fullmove_number}." if board.turn == chess.WHITE else f"{board.fullmove_number}..."
+        notes = []
+        captured = board.piece_at(move.to_square) or (board.piece_at(chess.square(chess.square_file(move.to_square), chess.square_rank(move.from_square))) if board.is_en_passant(move) else None)
+        if captured:
+            notes.append(f"takes the {NAMES[captured.piece_type]} on {chess.square_name(move.to_square)}")
+        if move.promotion:
+            notes.append(f"promotes to a {NAMES[move.promotion]}")
+        board.push(move)
+        if board.is_checkmate():
+            notes.append("checkmate")
+        elif board.is_check():
+            notes.append("check")
+        parts.append(f"{num}{san}" + (f" ({', '.join(notes)})" if notes else ""))
+    if not parts:
+        return None
+    return " ".join(parts), _material(board, mover)
+
+
+def _cp(cp: int, mover: chess.Color) -> str:
+    """Eval (White's point of view, centipawns, mate encoded as ±10000+n) from the mover's side, in pawns."""
+    v = cp if mover == chess.WHITE else -cp
+    if abs(v) >= 9000:
+        return "a forced mate for them" if v > 0 else "a forced mate against them"
+    return f"{v / 100:+.1f} for them"
+
+
+def facts(req: dict) -> str:
+    board = chess.Board(req["fen_before"])
+    mover = board.turn
+    side = "White" if mover == chess.WHITE else "Black"
+    who = "the player you are coaching" if req.get("is_player") else side
+    start = _material(board, mover)
+    lines = [
+        f"Position (FEN): {req['fen_before']}",
+        f"Board:\n{board.unicode(empty_square='·')}",
+        f"Move {board.fullmove_number}, {side} to move ({who}).",
+        f"Played: {req['played_san']}, classified as {req['classification']}.",
+        f"Evaluation before the move: {_cp(req['eval_before'], mover)}; after it: {_cp(req['eval_after'], mover)}.",
+        f"Material now (pawn=1, knight/bishop=3, rook=5, queen=9), {side}'s balance: {start:+d}.",
+    ]
+    if req.get("opening_name"):
+        lines.append(f"Opening: {req['opening_name']}.")
+    for label, key in (("Engine's best line", "best_line"), ("What follows the move played", "played_line")):
+        line = req.get(key)
+        if not line or not line.get("moves"):
+            continue
+        replay = _replay(req["fen_before"], line["moves"], mover)
+        if replay:
+            text, end = replay
+            lines.append(f"{label} (eval {_cp(line['eval'], mover)}): {text}. {side}'s material at the end: {end:+d} (change {end - start:+d}).")
+    habit = req.get("habit")
+    if habit:
+        top = ", ".join(f"{t['san']} {t['p']:.0%}" for t in habit.get("top", [])[:3])
+        kind = "a habit: they tend to play this" if habit["rank"] == 1 or habit["p"] >= 0.25 else "a slip: not their usual choice"
+        lines.append(f"Personal model (trained on this player's own games): it gave {req['played_san']} {habit['p']:.0%} (rank {habit['rank']}); its top picks: {top}. So this is {kind}.")
+    return "\n".join(lines)
+
+
+_client: anthropic.AsyncAnthropic | None = None
+_cache: "OrderedDict[tuple, str]" = OrderedDict()
+CACHE_SIZE = 1024
+
+
+def configured() -> bool:
+    return bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
+
+
+class CoachUnavailable(Exception):
+    pass
+
+
+async def explain(req: dict) -> str:
+    key = (req["fen_before"], req["played_san"], bool(req.get("is_player")), bool(req.get("habit")))
+    if key in _cache:
+        _cache.move_to_end(key)
+        return _cache[key]
+
+    global _client
+    if _client is None:
+        _client = anthropic.AsyncAnthropic(timeout=30.0)
+    try:
+        response = await _client.messages.create(
+            model=MODEL,
+            max_tokens=2000,                      # room for adaptive thinking plus a short answer
+            output_config={"effort": EFFORT},
+            system=SYSTEM,
+            messages=[{"role": "user", "content": facts(req)}],
+        )
+    except anthropic.AuthenticationError as e:
+        raise CoachUnavailable("Claude API credentials are invalid") from e
+    except anthropic.RateLimitError as e:
+        raise CoachUnavailable("Claude is rate limited; try again shortly") from e
+    except anthropic.APIStatusError as e:
+        log.warning("coach: API error %s (request %s)", e.status_code, getattr(e, "request_id", None))
+        raise CoachUnavailable(f"Claude API error ({e.status_code})") from e
+    except anthropic.APIConnectionError as e:
+        raise CoachUnavailable("Couldn't reach the Claude API") from e
+
+    if response.stop_reason == "refusal":
+        raise CoachUnavailable("Claude declined to explain this move")
+    text = " ".join(b.text for b in response.content if b.type == "text").strip()
+    if not text or response.stop_reason == "max_tokens":
+        raise CoachUnavailable("No explanation came back")
+
+    _cache[key] = text
+    if len(_cache) > CACHE_SIZE:
+        _cache.popitem(last=False)
+    return text
