@@ -37,6 +37,10 @@ chess/
 │   └── services/
 │       ├── engine.py            # Stockfish pool, live analysis, review pipeline
 │       └── classify.py          # Classification, sacrifice detection, accuracy (mirrors frontend/src/lib/analysis/classify.ts)
+├── ml/                         # Model of you: Maia-2 fine-tuned on your chess.com games (see ml/README.md)
+│   ├── games.py                 # fetch / load the chess.com archive, positions where it was your move
+│   ├── fetch_games.py, stats.py # download the archive; count games and positions per time control
+│   └── data/                    # downloaded archives (gitignored)
 ├── docs/
 │   ├── TODO.md                  # Roadmap and backlog
 │   ├── FRONTEND_SPEC.md
