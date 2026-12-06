@@ -1,3 +1,4 @@
-# Data scripts (fetch_games.py, stats.py). Training deps (torch, maia2) come with the fine-tuning step.
+# Python 3.12 (maia2 supports 3.10–3.12; on 3.13 its pinned pyzstd doesn't load).
 chess==1.11.2
 requests==2.32.3
+maia2==0.10.0        # Maia-2 model code; brings torch. Weights download from Google Drive on first use.

@@ -40,7 +40,10 @@ chess/
 ├── ml/                         # Model of you: Maia-2 fine-tuned on your chess.com games (see ml/README.md)
 │   ├── games.py                 # fetch / load the chess.com archive, positions where it was your move
 │   ├── fetch_games.py, stats.py # download the archive; count games and positions per time control
-│   └── data/                    # downloaded archives (gitignored)
+│   ├── build_dataset.py         # positions you moved in → dataset.jsonl, split by game date (train / val / test)
+│   ├── personal.py              # PersonalMaia: Maia-2 + a learned "you" vector per time class on the mover's Elo embedding
+│   ├── finetune.py, predict.py  # train (vector / top modes, early stopping) and score vs Maia-2; query one position
+│   └── data/, maia2_models/     # archives, dataset, checkpoints, Maia-2 weights (gitignored). Python 3.12
 ├── docs/
 │   ├── TODO.md                  # Roadmap and backlog
 │   ├── FRONTEND_SPEC.md
