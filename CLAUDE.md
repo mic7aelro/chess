@@ -33,6 +33,7 @@ chess/
 │   ├── requirements.txt
 │   ├── routers/
 │   │   ├── analysis.py          # /api/analysis/ — batch, streaming SSE, background jobs, eval, best-move, opening
+│   │   ├── personal.py, coach.py # /api/personal (habit model) · /api/coach (GPT-6 Luna move explanations)
 │   │   └── library.py           # /library/ — folders + games CRUD
 │   └── services/
 │       ├── engine.py            # Stockfish pool, live analysis, review pipeline
@@ -96,6 +97,8 @@ chess/
 - **SSE streaming** — `/api/analysis/stream` streams progress events then final result
 - **Stockfish 19 on the device** — reviews, live lines and play run in the browser (WASM workers): Lite (2 MB, bundled, default) or full strength (99 MB from unpkg, cached in Cache Storage). The review pool is cores−2 single-thread workers (3 max for full). Falls back to the server endpoints only if the engine can't load
 - **Reviews survive the phone going to the background** — `lib/engine/background.ts`: Wake Lock while a review runs; every searched position saved to localStorage (`pending-review`) so a review resumes where it stopped, also after iOS reloads the tab (`resumeReview` on mount); when the page is hidden on a touch device it hands the game to the server (`POST /api/analysis/jobs`, a text/plain beacon with a client-chosen id) and on return polls `GET /jobs/{id}` — whichever finishes first wins, the other is cancelled; workers that don't answer 8 s after return are restarted
+- **Habits vs slips (model of you)** — `ml/` fine-tunes Maia-2 on your chess.com games (a learned 128-number "you" vector per time class on the mover's Elo embedding); `ml/export_profile.py` writes it to `backend/models/personal/<user>.json`. The backend (`services/personal.py`, `/api/personal/{user}/moves`) loads Maia-2's public weights (downloaded + checksum-verified at Docker build into `MAIA2_DIR`; CPU torch) and returns how likely you were to play each move. In reviews of your own blitz/rapid games (remembered chess.com username), each mistake is tagged **Habit** (your model's top pick or ≥ 25%) or **Slip**, and the summary counts them (`lib/personal.ts`)
+- **Explain (GPT-6 Luna)** — `services/coach.py`, `/api/coach/explain`: python-chess replays the best and played lines into verified facts (captures, checks, material, evals, habit) and GPT-6 Luna (Responses API, reasoning effort low, `store=False`) writes 2–4 sentences from those facts only; cached per position+move. Needs `OPENAI_API_KEY`; without it `/api/coach/status` reports unavailable and the Explain button stays hidden (`lib/coach.ts`)
 - **Server engine (fallback)** — `/api/analysis/stream`, `GET /api/analysis/live?fen=`, `/api/analysis/best-move`; `GET /api/analysis/book?fen=` tells in-browser reviews whether a position is still theory (uses `LICHESS_TOKEN`; the browser falls back to Lichess masters, and offline there is no book)
 - **Tablebase probe** — `/api/analysis/tablebase` proxies Lichess Syzygy (≤7 pieces); shown inline with DTM/DTZ
 - **Move explanations + lines** — each reviewed move keeps the engine's best two lines (`top_lines`) and the played move's continuation (`played_line`); the verdict shows a plain-language explanation built only from those lines (`lib/analysis/explain.ts`: material won/lost vs the best line, mates, what the better move achieves — material claims must agree with the eval) and clickable Best / Played / Also lines
@@ -179,6 +182,8 @@ Set via `NEXT_PUBLIC_API_URL` env var (falls back to `http://localhost:8000`).
 | `LICHESS_TOKEN` | Optional — higher Lichess API rate limits |
 | `ENGINE_THREADS` | `2` — tune to Railway vCPU count (also the default batch worker count) |
 | `ENGINE_HASH_MB` | Optional — live engine hash, default 256 |
+| `OPENAI_API_KEY` | Optional — enables the Explain button (GPT-6 Luna); `COACH_MODEL` / `COACH_EFFORT` override `gpt-6-luna` / `low` |
+| `MAIA2_DIR` | Set by the Dockerfile (`/opt/maia2_models`) — Maia-2 weights for the habit model; `PERSONAL_THREADS` (default 2) caps its CPU threads |
 
 ### Frontend (Vercel)
 | Var | Description |

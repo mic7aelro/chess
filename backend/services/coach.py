@@ -1,11 +1,11 @@
-"""Explain a move in plain language with Claude Haiku, from facts the engine already established.
+"""Explain a move in plain language with OpenAI's GPT-6 Luna, from facts the engine already established.
 
-Language models are poor at calculating chess, so Claude is never asked to find anything: python-chess
+Language models are poor at calculating chess, so the model is never asked to find anything: python-chess
 replays Stockfish's lines here and lists exactly what happens in them (moves, captures, checks, material
-at the end, evals). Claude's only job is to put those facts into two or three clear sentences, and the
+at the end, evals). The model's only job is to put those facts into two to four clear sentences, and the
 prompt forbids anything the facts don't show. Answers are cached per position and move.
 
-Needs ANTHROPIC_API_KEY (or another credential the SDK resolves); without one the endpoint reports 503.
+Needs OPENAI_API_KEY; without it the endpoint reports 503 and the app shows no Explain button.
 """
 from __future__ import annotations
 
@@ -13,13 +13,13 @@ import logging
 import os
 from collections import OrderedDict
 
-import anthropic
+import openai
 import chess
 
 log = logging.getLogger("coach")
 
-MODEL = os.environ.get("COACH_MODEL", "claude-haiku-5-5")
-EFFORT = os.environ.get("COACH_EFFORT", "low")
+MODEL = os.environ.get("COACH_MODEL", "gpt-6-luna")
+EFFORT = os.environ.get("COACH_EFFORT", "low")   # reasoning effort: none / low / medium (default) / high ...
 VALUES = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3, chess.ROOK: 5, chess.QUEEN: 9}
 NAMES = {chess.PAWN: "pawn", chess.KNIGHT: "knight", chess.BISHOP: "bishop", chess.ROOK: "rook", chess.QUEEN: "queen", chess.KING: "king"}
 
@@ -107,13 +107,13 @@ def facts(req: dict) -> str:
     return "\n".join(lines)
 
 
-_client: anthropic.AsyncAnthropic | None = None
+_client: openai.AsyncOpenAI | None = None
 _cache: "OrderedDict[tuple, str]" = OrderedDict()
 CACHE_SIZE = 1024
 
 
 def configured() -> bool:
-    return bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
+    return bool(os.environ.get("OPENAI_API_KEY"))
 
 
 class CoachUnavailable(Exception):
@@ -128,29 +128,32 @@ async def explain(req: dict) -> str:
 
     global _client
     if _client is None:
-        _client = anthropic.AsyncAnthropic(timeout=30.0)
+        _client = openai.AsyncOpenAI(timeout=30.0)
     try:
-        response = await _client.messages.create(
+        # Reasoning model: no temperature (only accepted with effort "none"). store=False: OpenAI keeps no copy.
+        response = await _client.responses.create(
             model=MODEL,
-            max_tokens=2000,                      # room for adaptive thinking plus a short answer
-            output_config={"effort": EFFORT},
-            system=SYSTEM,
-            messages=[{"role": "user", "content": facts(req)}],
+            instructions=SYSTEM,
+            input=facts(req),
+            reasoning={"effort": EFFORT},
+            max_output_tokens=2000,               # room for reasoning plus a short answer
+            store=False,
         )
-    except anthropic.AuthenticationError as e:
-        raise CoachUnavailable("Claude API credentials are invalid") from e
-    except anthropic.RateLimitError as e:
-        raise CoachUnavailable("Claude is rate limited; try again shortly") from e
-    except anthropic.APIStatusError as e:
-        log.warning("coach: API error %s (request %s)", e.status_code, getattr(e, "request_id", None))
-        raise CoachUnavailable(f"Claude API error ({e.status_code})") from e
-    except anthropic.APIConnectionError as e:
-        raise CoachUnavailable("Couldn't reach the Claude API") from e
+    except openai.AuthenticationError as e:
+        raise CoachUnavailable("OpenAI API key is invalid") from e
+    except openai.RateLimitError as e:
+        raise CoachUnavailable("OpenAI is rate limited; try again shortly") from e
+    except openai.APIStatusError as e:
+        log.warning("coach: OpenAI API error %s (request %s)", e.status_code, getattr(e, "request_id", None))
+        raise CoachUnavailable(f"OpenAI API error ({e.status_code})") from e
+    except openai.APIConnectionError as e:
+        raise CoachUnavailable("Couldn't reach the OpenAI API") from e
 
-    if response.stop_reason == "refusal":
-        raise CoachUnavailable("Claude declined to explain this move")
-    text = " ".join(b.text for b in response.content if b.type == "text").strip()
-    if not text or response.stop_reason == "max_tokens":
+    if response.status == "incomplete":
+        reason = getattr(response.incomplete_details, "reason", None)
+        raise CoachUnavailable("The explanation was cut off" if reason == "max_output_tokens" else "No explanation came back")
+    text = (response.output_text or "").strip()
+    if not text:                                  # a refusal comes back as a refusal item, not output text
         raise CoachUnavailable("No explanation came back")
 
     _cache[key] = text

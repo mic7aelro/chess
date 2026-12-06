@@ -11,7 +11,12 @@ function name(v: string | undefined, fallback: string) {
   return v && v !== '?' ? v : fallback;
 }
 
-function ReviewSummaryImpl({ result, onJump }: { result: AnalysisResult; onJump?: (cls: Classification, side: 'w' | 'b') => void }) {
+function ReviewSummaryImpl({ result, onJump, habits }: {
+  result: AnalysisResult;
+  onJump?: (cls: Classification, side: 'w' | 'b') => void;
+  /** Your mistakes split by your own model (lib/personal.ts): habits you'd repeat vs. one-off slips. */
+  habits?: { side: 'w' | 'b'; habit: number; slip: number } | null;
+}) {
   const counts = useMemo(() => {
     const c = { w: {} as Partial<Record<Classification, number>>, b: {} as Partial<Record<Classification, number>> };
     result.moves.forEach((m, i) => {
@@ -72,6 +77,14 @@ function ReviewSummaryImpl({ result, onJump }: { result: AnalysisResult; onJump?
           );
         })}
       </div>
+      {habits && habits.habit + habits.slip > 0 && (
+        <p className="border-t border-line px-4 py-2.5 text-[12.5px] text-fg-1">
+          Your mistakes: <span className="font-semibold text-[#ff8a3d]">{habits.habit} {habits.habit === 1 ? 'habit' : 'habits'}</span>
+          <span className="text-fg-3"> · </span>
+          <span className="font-semibold">{habits.slip} {habits.slip === 1 ? 'slip' : 'slips'}</span>
+          <span className="block text-[11.5px] text-fg-3">Habits are mistakes your model expected you to make: the ones worth drilling.</span>
+        </p>
+      )}
       {(result.engine || result.depth) && (
         <p className="tnum border-t border-line px-4 py-2 text-[11.5px] text-fg-3">
           {[result.engine ?? 'Stockfish (server)', result.depth ? `depth ${result.depth}` : null,

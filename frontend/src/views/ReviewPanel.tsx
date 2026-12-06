@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { ArrowRight, Download, FilePlus2, Save, Sparkles } from 'lucide-react';
+import { ArrowRight, Download, FilePlus2, Loader2, Save, Sparkles } from 'lucide-react';
 import { selectDisplay, useReview } from '@/store/review';
 import { useLive } from '@/store/live';
 import { EngineLines, LineRow } from '@/components/EngineLines';
@@ -18,6 +18,8 @@ import { getRepertoire } from '@/lib/library';
 import { TablebaseCard } from '@/components/TablebaseCard';
 import { BAD, CLASSIFICATION_LABEL, START_FEN, buildPgn, formatEval, positionKey, whiteToMove } from '@/lib/chess';
 import type { AnalysisResult, Classification, MoveEval, TopLine } from '@/types';
+import { isHabit, useHabits, usePersonal, type MoveHabit } from '@/lib/personal';
+import { cachedExplanation, explainMove as askCoach, useCoachAvailable, type ExplainInput } from '@/lib/coach';
 
 export function ReviewPanel() {
   const s = useReview(useShallow((s) => ({
@@ -30,6 +32,19 @@ export function ReviewPanel() {
 
   const analysed = !!s.result && !s.quickLoaded && s.result.moves.length > 0;
   const hasGame = !!s.result && s.result.moves.length > 0;
+  useHabits(s.result, analysed);
+  const personal = usePersonal(useShallow((p) => ({ for: p.for, side: p.side, habits: p.habits })));
+  const habits = personal.for === s.result ? personal.habits : null;
+  const habitCounts = useMemo(() => {
+    if (!habits || !s.result || !personal.side) return null;
+    let habit = 0, slip = 0;
+    s.result.moves.forEach((m, i) => {
+      const h = habits[i];
+      if (!h || !m.classification || !BAD.has(m.classification)) return;
+      if (isHabit(h)) habit++; else slip++;
+    });
+    return { side: personal.side, habit, slip };
+  }, [habits, s.result, personal.side]);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -61,8 +76,9 @@ export function ReviewPanel() {
         {analysed && !display.exploring && (
           <div className="max-md:-order-1">
             {s.cursor === 0
-              ? <ReviewSummary result={s.result!} onJump={jumpTo} />
-              : display.move && <Verdict move={display.move} cursor={s.cursor} fenBefore={s.cursor > 1 ? s.result!.moves[s.cursor - 2].fen : s.result!.starting_fen} />}
+              ? <ReviewSummary result={s.result!} onJump={jumpTo} habits={habitCounts} />
+              : display.move && <Verdict move={display.move} cursor={s.cursor} fenBefore={s.cursor > 1 ? s.result!.moves[s.cursor - 2].fen : s.result!.starting_fen}
+                  habit={habits?.[s.cursor - 1] ?? null} isPlayer={!!personal.side && personal.for === s.result && whiteToMove(s.cursor > 1 ? s.result!.moves[s.cursor - 2].fen : s.result!.starting_fen) === (personal.side === 'w')} />}
           </div>
         )}
 
@@ -149,7 +165,7 @@ const PHRASE: Record<Classification, string> = {
 };
 
 /** The selected move: verdict, a plain-language explanation and the engine's lines around it. */
-function Verdict({ move, cursor, fenBefore }: { move: MoveEval; cursor: number; fenBefore: string }) {
+function Verdict({ move, cursor, fenBefore, habit, isPlayer }: { move: MoveEval; cursor: number; fenBefore: string; habit: MoveHabit | null; isPlayer: boolean }) {
   const cls = move.classification;
   const explanation = useMemo(() => explainMove({
     fenBefore, san: move.san, classification: cls,
@@ -191,6 +207,13 @@ function Verdict({ move, cursor, fenBefore }: { move: MoveEval; cursor: number; 
             <span className="tnum shrink-0 font-mono text-[12px] text-fg-2">{formatEval(move.eval)}</span>
           </p>
           {explanation && <p className="mt-1 text-[12.5px] leading-relaxed text-fg-1">{explanation}</p>}
+          {habit && BAD.has(cls) && <HabitNote habit={habit} />}
+          {cls !== 'book' && (
+            <CoachNote input={{
+              fenBefore, san: move.san, classification: cls, evalBefore: move.eval_before ?? 0, evalAfter: move.eval,
+              best: move.top_lines?.[0], played: move.played_line ?? undefined, openingName: move.opening_name, isPlayer, habit,
+            }} />
+          )}
         </div>
         {legacyBest && (
           <button type="button" className="btn btn-secondary btn-sm shrink-0" onClick={() => playLine([move.best_san!])} title="Play the engine's move as a side line">
@@ -203,6 +226,61 @@ function Verdict({ move, cursor, fenBefore }: { move: MoveEval; cursor: number; 
           {rows.map((r) => <LineRow key={r.label} label={r.label} line={r.line} isWhiteToMove={white} onPlay={playLine} />)}
         </div>
       )}
+    </div>
+  );
+}
+
+/** Your own model's verdict on a mistake: would you play it again? (lib/personal.ts) */
+function HabitNote({ habit }: { habit: MoveHabit }) {
+  const habitual = isHabit(habit);
+  const pct = `${Math.round(habit.p * 100)}%`;
+  const usual = habit.top[0]?.san;
+  return (
+    <p className="mt-2 flex items-start gap-2 text-[12.5px] leading-snug text-fg-1">
+      <span className={`mt-px shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold ${habitual ? 'bg-[#ff8a3d] text-[#1a0c03]' : 'bg-bg-4 text-fg-1'}`}>
+        {habitual ? 'Habit' : 'Slip'}
+      </span>
+      <span>
+        {habitual
+          ? <>Your model expected this ({pct}{habit.rank === 1 ? ', its top pick' : ''}): you&rsquo;d likely play it again. Worth drilling.</>
+          : <>Not your usual move ({pct}). You&rsquo;d more often play <span className="font-mono">{usual}</span> here.</>}
+      </span>
+    </p>
+  );
+}
+
+/** "Explain": a plain-language explanation from the backend coach, grounded in the engine's lines (lib/coach.ts). */
+function CoachNote({ input }: { input: ExplainInput }) {
+  const available = useCoachAvailable();
+  const [text, setText] = useState<string | null>(() => cachedExplanation(input));
+  const [state, setState] = useState<'idle' | 'loading' | 'error'>('idle');
+  const [error, setError] = useState<string | null>(null);
+  if (!available) return null;
+  if (text) {
+    return (
+      <div className="mt-2 rounded-[var(--r-sm)] bg-bg-3 px-2.5 py-2 text-[12.5px] leading-relaxed text-fg-0">
+        {text}
+        <span className="mt-1 block text-[11px] text-fg-3">GPT-6 Luna, from Stockfish&rsquo;s lines</span>
+      </div>
+    );
+  }
+  async function run() {
+    setState('loading');
+    try {
+      setText(await askCoach(input));
+      setState('idle');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Couldn’t get an explanation');
+      setState('error');
+    }
+  }
+  return (
+    <div className="mt-2 flex items-center gap-2">
+      <button type="button" className="btn btn-ghost btn-sm -ml-2" onClick={run} disabled={state === 'loading'}>
+        {state === 'loading' ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+        {state === 'loading' ? 'Explaining…' : 'Explain'}
+      </button>
+      {state === 'error' && <span className="text-[12px] text-neg">{error}</span>}
     </div>
   );
 }
