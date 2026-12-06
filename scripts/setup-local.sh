@@ -28,7 +28,7 @@ assert digest == "5090d5d0d49dc29787c08d13febbed5b2da81a18c2ddcd8a90070cd3b43c44
 print(f"Maia-2 blitz weights OK ({weights}), running on {personal._device()}")
 PY
 
-(cd frontend && npm install --no-audit --no-fund --silent)
+(cd frontend && npm ci --no-audit --no-fund --silent)   # exactly the lockfile, never rewrites it
 
 if ! grep -qs '^OPENAI_API_KEY=' backend/.env; then
   echo
