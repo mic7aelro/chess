@@ -120,6 +120,17 @@ class EndpointTests(unittest.TestCase):
         self.assertNotIn("temperature", kwargs)
         self.assertIn("takes the pawn on e5", kwargs["input"])
 
+    def test_new_lines_or_fresh_ask_again(self):
+        patch, create = self.fake(SimpleNamespace(status="completed", output_text="Text.", incomplete_details=None))
+        with patch, mock.patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test"}):
+            self.client.post("/api/coach/explain", json=REQ)
+            self.client.post("/api/coach/explain", json={**REQ, "best_line": {"moves": ["Nxd4", "exd4", "d3"], "eval": 70}})
+            self.assertEqual(create.await_count, 2)             # a new analysis with other lines is not served the old answer
+            self.client.post("/api/coach/explain", json={**REQ, "fresh": True})
+            self.assertEqual(create.await_count, 3)             # "Explain again" skips the cache
+            self.client.post("/api/coach/explain", json=REQ)
+            self.assertEqual(create.await_count, 3)             # ...and its answer is cached for next time
+
     def test_cut_off_answer_is_502(self):
         patch, _ = self.fake(SimpleNamespace(status="incomplete", output_text="You", incomplete_details=SimpleNamespace(reason="max_output_tokens")))
         with patch, mock.patch.dict(os.environ, {"OPENAI_API_KEY": "sk-test"}):

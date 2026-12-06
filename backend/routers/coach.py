@@ -30,6 +30,7 @@ class ExplainRequest(BaseModel):
     opening_name: str | None = Field(default=None, max_length=120)
     is_player: bool = False
     habit: Habit | None = None
+    fresh: bool = False          # "Explain again": skip the cache
 
 
 @router.get("/status")
@@ -47,7 +48,7 @@ async def explain(body: ExplainRequest):
     if not coach.configured():
         raise HTTPException(status_code=503, detail="Explanations aren't set up on this server")
     try:
-        text = await coach.explain(body.model_dump())
+        text = await coach.explain(body.model_dump(exclude={"fresh"}), fresh=body.fresh)
     except coach.CoachUnavailable as e:
         raise HTTPException(status_code=502, detail=str(e))
     return {"text": text, "model": coach.MODEL}

@@ -35,15 +35,20 @@ export function useCoachAvailable() {
   return ok;
 }
 
-const keyOf = (i: ExplainInput) => `${i.fenBefore}|${i.san}|${i.isPlayer}|${!!i.habit}`;
+const line = (l?: TopLine) => (l && l.moves.length ? { moves: l.moves.slice(0, 12), eval: l.eval } : null);
 
-export const cachedExplanation = (i: ExplainInput) => answers.get(keyOf(i)) ?? null;
+/** Everything the answer depends on: a new analysis of the same move (other lines or evals) gets a new explanation. */
+export const explainKey = (i: ExplainInput) => JSON.stringify([
+  i.fenBefore, i.san, i.classification, i.evalBefore, i.evalAfter, line(i.best), line(i.played), i.isPlayer,
+]);
 
-export async function explainMove(i: ExplainInput, signal?: AbortSignal): Promise<string> {
-  const key = keyOf(i);
+export const cachedExplanation = (i: ExplainInput) => answers.get(explainKey(i)) ?? null;
+
+/** `fresh`: "Explain again", skipping this page's cache and the server's. */
+export async function explainMove(i: ExplainInput, { fresh = false, signal }: { fresh?: boolean; signal?: AbortSignal } = {}): Promise<string> {
+  const key = explainKey(i);
   const hit = answers.get(key);
-  if (hit) return hit;
-  const line = (l?: TopLine) => (l && l.moves.length ? { moves: l.moves.slice(0, 12), eval: l.eval } : null);
+  if (hit && !fresh) return hit;
   const res = await fetch(`${API}/api/coach/explain`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -54,6 +59,7 @@ export async function explainMove(i: ExplainInput, signal?: AbortSignal): Promis
       best_line: line(i.best), played_line: line(i.played),
       opening_name: i.openingName ?? null, is_player: i.isPlayer,
       habit: i.habit ? { p: i.habit.p, rank: i.habit.rank, top: i.habit.top.slice(0, 3) } : null,
+      fresh,
     }),
   });
   if (!res.ok) {

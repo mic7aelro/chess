@@ -171,7 +171,7 @@ def facts(req: dict) -> str:
 
 
 _client: openai.AsyncOpenAI | None = None
-_cache: "OrderedDict[tuple, str]" = OrderedDict()
+_cache: "OrderedDict[str, str]" = OrderedDict()   # keyed by the facts, so a new analysis (other lines) asks again
 CACHE_SIZE = 1024
 
 
@@ -183,9 +183,10 @@ class CoachUnavailable(Exception):
     pass
 
 
-async def explain(req: dict) -> str:
-    key = (req["fen_before"], req["played_san"], bool(req.get("is_player")))
-    if key in _cache:
+async def explain(req: dict, fresh: bool = False) -> str:
+    """`fresh` skips the cache: the player asked to explain again."""
+    key = facts(req)
+    if not fresh and key in _cache:
         _cache.move_to_end(key)
         return _cache[key]
 
@@ -197,7 +198,7 @@ async def explain(req: dict) -> str:
         response = await _client.responses.create(
             model=MODEL,
             instructions=SYSTEM,
-            input=facts(req),
+            input=key,
             reasoning={"effort": EFFORT},
             max_output_tokens=2000,               # room for reasoning plus a short answer
             store=False,

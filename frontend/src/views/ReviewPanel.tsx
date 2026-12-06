@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { ArrowRight, Download, FilePlus2, Loader2, Save, Sparkles } from 'lucide-react';
+import { ArrowRight, Download, FilePlus2, Loader2, RefreshCw, Save, Sparkles } from 'lucide-react';
 import { selectDisplay, useReview } from '@/store/review';
 import { useLive } from '@/store/live';
 import { EngineLines, LineRow } from '@/components/EngineLines';
@@ -19,7 +19,7 @@ import { TablebaseCard } from '@/components/TablebaseCard';
 import { BAD, CLASSIFICATION_LABEL, START_FEN, buildPgn, formatEval, positionKey, whiteToMove } from '@/lib/chess';
 import type { AnalysisResult, Classification, MoveEval, TopLine } from '@/types';
 import { isHabit, useHabits, usePersonal, type MoveHabit } from '@/lib/personal';
-import { cachedExplanation, explainMove as askCoach, useCoachAvailable, type ExplainInput } from '@/lib/coach';
+import { cachedExplanation, explainKey, explainMove as askCoach, useCoachAvailable, type ExplainInput } from '@/lib/coach';
 
 export function ReviewPanel() {
   const s = useReview(useShallow((s) => ({
@@ -208,12 +208,13 @@ function Verdict({ move, cursor, fenBefore, habit, isPlayer }: { move: MoveEval;
           </p>
           {explanation && <p className="mt-1 text-[12.5px] leading-relaxed text-fg-1">{explanation}</p>}
           {habit && BAD.has(cls) && <HabitNote habit={habit} />}
-          {cls !== 'book' && (
-            <CoachNote input={{
+          {cls !== 'book' && (() => {
+            const input: ExplainInput = {
               fenBefore, san: move.san, classification: cls, evalBefore: move.eval_before ?? 0, evalAfter: move.eval,
               best: move.top_lines?.[0], played: move.played_line ?? undefined, openingName: move.opening_name, isPlayer, habit,
-            }} />
-          )}
+            };
+            return <CoachNote key={explainKey(input)} input={input} />;   // new move or new analysis: start over
+          })()}
         </div>
         {legacyBest && (
           <button type="button" className="btn btn-secondary btn-sm shrink-0" onClick={() => playLine([move.best_san!])} title="Play the engine's move as a side line">
@@ -256,27 +257,35 @@ function CoachNote({ input }: { input: ExplainInput }) {
   const [state, setState] = useState<'idle' | 'loading' | 'error'>('idle');
   const [error, setError] = useState<string | null>(null);
   if (!available) return null;
-  if (text) {
-    return (
-      <div className="mt-2 rounded-[var(--r-sm)] bg-bg-3 px-2.5 py-2 text-[12.5px] leading-relaxed text-fg-0">
-        {text}
-        <span className="mt-1 block text-[11px] text-fg-3">GPT-6 Luna, from Stockfish&rsquo;s lines</span>
-      </div>
-    );
-  }
-  async function run() {
+  async function run(fresh = false) {
     setState('loading');
     try {
-      setText(await askCoach(input));
+      setText(await askCoach(input, { fresh }));
       setState('idle');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Couldn’t get an explanation');
       setState('error');
     }
   }
+  if (text) {
+    return (
+      <div className="mt-2 rounded-[var(--r-sm)] bg-bg-3 px-2.5 py-2 text-[12.5px] leading-relaxed text-fg-0">
+        <span className={state === 'loading' ? 'opacity-50' : undefined}>{text}</span>
+        <span className="mt-1 flex items-center justify-between gap-2 text-[11px] text-fg-3">
+          <span>GPT-6 Luna, from Stockfish&rsquo;s lines</span>
+          <button type="button" className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap hover:text-fg-1 disabled:opacity-60"
+            onClick={() => run(true)} disabled={state === 'loading'} title="Ask for a new explanation">
+            {state === 'loading' ? <Loader2 size={11} className="animate-spin" /> : <RefreshCw size={11} />}
+            {state === 'loading' ? 'Explaining…' : 'Explain again'}
+          </button>
+        </span>
+        {state === 'error' && <span className="mt-1 block text-[11px] text-neg">{error}</span>}
+      </div>
+    );
+  }
   return (
     <div className="mt-2 flex items-center gap-2">
-      <button type="button" className="btn btn-ghost btn-sm -ml-2" onClick={run} disabled={state === 'loading'}>
+      <button type="button" className="btn btn-ghost btn-sm -ml-2" onClick={() => run()} disabled={state === 'loading'}>
         {state === 'loading' ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
         {state === 'loading' ? 'Explaining…' : 'Explain'}
       </button>
