@@ -9,6 +9,8 @@ Needs OPENAI_API_KEY; without it the endpoint reports 503 and the app shows no E
 """
 from __future__ import annotations
 
+import asyncio
+import json
 import logging
 import os
 from collections import OrderedDict
@@ -22,6 +24,13 @@ log = logging.getLogger("coach")
 
 MODEL = os.environ.get("COACH_MODEL", "gpt-6-luna")
 EFFORT = os.environ.get("COACH_EFFORT", "low")   # reasoning effort: none / low / medium (default) / high ...
+# Lines are played out to this many plies with the server's Stockfish before the model sees them: the stored
+# review lines stop after 10, often before the point shows (a rook that wins pawns, a passer that runs).
+LINE_PLIES = int(os.environ.get("COACH_LINE_PLIES", "20"))
+# ...and further, up to this, while nothing happens in them: in a closed endgame the point (a king that breaks in)
+# can be 15 moves away, and a line that stays quiet that long is itself the fact (the position is locked).
+MAX_LINE_PLIES = int(os.environ.get("COACH_MAX_LINE_PLIES", "40"))
+QUIET_PLIES = 12               # this many moves without a capture or pawn move at a line's end: it's locked
 VALUES = {chess.PAWN: 1, chess.KNIGHT: 3, chess.BISHOP: 3, chess.ROOK: 5, chess.QUEEN: 9}
 NAMES = {chess.PAWN: "pawn", chess.KNIGHT: "knight", chess.BISHOP: "bishop", chess.ROOK: "rook", chess.QUEEN: "queen", chess.KING: "king"}
 
@@ -36,11 +45,14 @@ Rules:
 - Then the better move and what it achieves, as the facts show it, in one sentence.
 - Keep the order of events: when the deciding moment comes several moves into a line, say it comes later in the engine's line (e.g. "d4, and later dxe5 hits ..."), never as the move's immediate effect.
 - Describe positions with the words given beside each evaluation (level, slightly better, clearly better, winning); never call a position level when its words say otherwise.
-- Every concrete claim (a piece is lost, a square is attacked, a line wins material, mate follows) must be visible in the facts. Never invent tactics, threats or squares the lines don't show. If the lines don't make the reason concrete, describe it through the evaluation change and the better move instead.
+- Every concrete claim (a piece is lost, a square is attacked, a line wins material, mate follows) must be visible in the facts. Never invent tactics, threats or squares the lines don't show. If the lines show no tactic and no material changing hands, say so plainly (the difference is positional and the lines don't show a tactic), then name the better move and what the facts do show about it. Never pad with what doesn't happen (e.g. "changes no material").
 - Use the attacks to say why a move works or fails (a fork, a hanging piece, a piece left undefended). Most attacks are answered at once (the piece moves or the attacker is taken): mention only those that change the outcome. An attack on the last move of a line is unresolved: say it threatens the piece, not that it wins it.
+- Lines were played out further by the engine, so the deciding moment may come late in a line: look for it there (a piece or pawns that fall, a passed pawn that runs), and say it comes later.
 - Material counts cover only the moves shown, and lines are cut short. When a line's material change disagrees with its evaluation, trust the evaluation: never say a move wins material when the evaluation says it loses.
-- Write to the player as "you" when the facts say it is their move; otherwise say White or Black.
-- Two or three sentences, under 60 words, plain prose: no headings, lists or markdown. Use move notation as given (e.g. Rxb3, 27.d4)."""
+- Address the player as "you" and their pieces as "your". When the move is their opponent's, say so (e.g. "Black's 28...gxf5+") and explain what it gives the player or costs them. If the facts don't say which side the player is, use White and Black.
+- When a line ends locked (only moves back and forth, nothing can change), say that it leads to a locked, drawn-looking position; when the other line instead lets a king or pieces in and things start falling, that contrast is the point.
+- Two or three sentences, under 60 words, plain prose: no headings, lists or markdown.
+- Write moves exactly as the lines give them, with their move number the first time (e.g. 26.Rb1, 26...Rxb3): the player can click a move to see that line on the board."""
 
 
 def _material(board: chess.Board, colour: chess.Color) -> int:
@@ -87,12 +99,23 @@ def _new_attacks(before: set[chess.Square], board: chess.Board, side: chess.Colo
     return [text for _, text in sorted(found, key=lambda f: -f[0])[:3]]
 
 
-def _replay(fen: str, sans: list[str], mover: chess.Color, max_plies: int = 8) -> tuple[str, int, dict] | None:
-    """A line as numbered moves with what each one does, the mover's material balance at its end, and the
-    pieces each side loses along it ({colour: ["pawn on a3", ...]})."""
+def _passed(board: chess.Board, sq: chess.Square, colour: chess.Color) -> bool:
+    """No enemy pawn ahead of this pawn on its own or a neighbouring file."""
+    f, r = chess.square_file(sq), chess.square_rank(sq)
+    for s in board.pieces(chess.PAWN, not colour):
+        if abs(chess.square_file(s) - f) <= 1 and (chess.square_rank(s) > r if colour == chess.WHITE else chess.square_rank(s) < r):
+            return False
+    return True
+
+
+def _replay(fen: str, sans: list[str], mover: chess.Color, max_plies: int = MAX_LINE_PLIES) -> tuple[str, int, dict, tuple[int, bool]] | None:
+    """A line as numbered moves with what each one does, the mover's material balance at its end, the pieces
+    each side loses along it ({colour: ["pawn on a3", ...]}), and its quiet tail: (moves at the end without a
+    capture or pawn move, whether those were all king moves)."""
     board = chess.Board(fen)
     parts = []
     lost: dict[chess.Color, list[str]] = {chess.WHITE: [], chess.BLACK: []}
+    quiet, kings_only = 0, True
     plies = sans[:max_plies]
     for i, san in enumerate(plies):
         try:
@@ -110,7 +133,17 @@ def _replay(fen: str, sans: list[str], mover: chess.Color, max_plies: int = 8) -
         if move.promotion:
             notes.append(f"promotes to a {NAMES[move.promotion]}")
         before = _targets(board, side)
+        pawn_move = board.piece_type_at(move.from_square) == chess.PAWN and not move.promotion
+        if captured or board.piece_type_at(move.from_square) == chess.PAWN:
+            quiet, kings_only = 0, True
+        else:
+            quiet += 1
+            kings_only = kings_only and board.piece_type_at(move.from_square) == chess.KING
         board.push(move)
+        if pawn_move and _passed(board, move.to_square, side):
+            to_go = 7 - chess.square_rank(move.to_square) if side == chess.WHITE else chess.square_rank(move.to_square)
+            owner = "White" if side == chess.WHITE else "Black"
+            notes.append(f"{owner} now has a passed pawn on {chess.square_name(move.to_square)}, {to_go} square{'s' if to_go > 1 else ''} from promoting")
         if board.is_checkmate():
             notes.append("checkmate")
         else:
@@ -126,27 +159,57 @@ def _replay(fen: str, sans: list[str], mover: chess.Color, max_plies: int = 8) -
         parts.append(f"{num}{san}" + (f" ({', '.join(notes)})" if notes else ""))
     if not parts:
         return None
-    return " ".join(parts), _material(board, mover), lost
+    return " ".join(parts), _material(board, mover), lost, (quiet, kings_only)
 
 
 def _cp(cp: int, mover: chess.Color) -> str:
-    """Eval (White's point of view, centipawns, mate encoded as ±10000+n) from the mover's side, in pawns."""
+    """Eval (White's point of view, centipawns, mate encoded as ±10000+n) in words from the mover's side, naming
+    the side: "for them" was read the wrong way round when the mover was the player's opponent."""
+    side = "White" if mover == chess.WHITE else "Black"
     v = cp if mover == chess.WHITE else -cp
     if abs(v) >= 9000:
-        return "a forced mate for them" if v > 0 else "a forced mate against them"
+        return f"a forced mate for {side}" if v > 0 else f"a forced mate against {side}"
     p = abs(v) / 100
-    word = "level" if p < 0.3 else ("slightly " if p < 1.0 else "clearly " if p < 2.5 else "") + (
+    if p < 0.3:
+        return f"level ({v / 100:+.1f})" if round(v / 100, 1) else "level (0.0)"
+    word = ("slightly " if p < 1.0 else "clearly " if p < 2.5 else "") + (
         ("better" if p < 2.5 else "winning") if v > 0 else ("worse" if p < 2.5 else "losing"))
-    return "0.0, level" if round(v / 100, 1) == 0 else f"{v / 100:+.1f} for them, {word}"
+    return f"{side} {'is ' + word} ({v / 100:+.1f} for {side})"
+
+
+def _snapshot(fen: str, sans: list[str]) -> str:
+    """Where a line ends: both kings, and every passed pawn (what endgames are decided by)."""
+    board = chess.Board(fen)
+    for san in sans[:MAX_LINE_PLIES]:
+        try:
+            board.push_san(san)
+        except ValueError:
+            break
+    parts = []
+    for colour, name in ((chess.WHITE, "White"), (chess.BLACK, "Black")):
+        king = board.king(colour)
+        passed = sorted(chess.square_name(s) for s in board.pieces(chess.PAWN, colour) if _passed(board, s, colour))
+        parts.append(f"{name}'s king on {chess.square_name(king) if king is not None else '?'}, "
+                     f"passed pawns: {', '.join(passed) if passed else 'none'}")
+    return "At the end: " + "; ".join(parts) + "."
 
 
 def facts(req: dict) -> str:
     board = chess.Board(req["fen_before"])
     mover = board.turn
     side = "White" if mover == chess.WHITE else "Black"
-    who = "the player you are coaching" if req.get("is_player") else side
+    player = {"w": chess.WHITE, "b": chess.BLACK}.get(req.get("player_side") or "")
+    is_player = player == mover if player is not None else bool(req.get("is_player"))
+    who = ("the player you are coaching" if is_player
+           else "their opponent: the player you are coaching is " + ("White" if player == chess.WHITE else "Black") if player is not None
+           else side)
     start = _material(board, mover)
-    lines = [
+    lines = []
+    if player is not None:
+        me, them = ("White", "Black") if player == chess.WHITE else ("Black", "White")
+        lines.append(f"Reader: you are writing to the {me} player. \"You\" and \"your\" mean {me}; {them} is \"your opponent\" or \"{them}\". "
+                     + ("This move is their own." if is_player else f"This move was played by {them}, their opponent: never call it theirs."))
+    lines += [
         f"Position (FEN): {req['fen_before']}",
         f"Board:\n{board.unicode(empty_square='·')}",
         f"Move {board.fullmove_number}, {side} to move ({who}).",
@@ -162,16 +225,25 @@ def facts(req: dict) -> str:
             continue
         replay = _replay(req["fen_before"], line["moves"], mover)
         if replay:
-            text, end, lost = replay
+            text, end, lost, (quiet, kings_only) = replay
             losses = "; ".join(f"{'White' if c == chess.WHITE else 'Black'} loses the {', the '.join(l)}" for c, l in lost.items() if l)
-            lines.append(f"{label} (eval {_cp(line['eval'], mover)}): {text}. Pieces taken: {losses or 'none'}. "
-                         f"{side}'s material at the end: {end:+d} (change {end - start:+d}).")
+            entry = f"{label} (eval {_cp(line['eval'], mover)}): {text}."
+            if losses and end == start:
+                entry += f" Pieces taken: {losses}; material stays even (an exchange)."
+            elif losses:
+                entry += f" Pieces taken: {losses}. {side}'s material at the end: {end:+d} (change {end - start:+d})."
+            entry += " " + _snapshot(req["fen_before"], line["moves"])
+            if quiet >= QUIET_PLIES:
+                movers = "the kings" if kings_only else "pieces"
+                entry += (f" Its last {quiet} moves are only {movers} moving back and forth, with no captures or pawn moves:"
+                          " nothing changes, the position is locked.")
+            lines.append(entry)               # nothing taken: no material sentence for the model to pad with
     # The Habit/Slip tag is shown beside the explanation, so the personal model is not repeated in it.
     return "\n".join(lines)
 
 
 _client: openai.AsyncOpenAI | None = None
-_cache: "OrderedDict[str, str]" = OrderedDict()   # keyed by the facts, so a new analysis (other lines) asks again
+_cache: "OrderedDict[str, dict]" = OrderedDict()
 CACHE_SIZE = 1024
 
 
@@ -183,12 +255,63 @@ class CoachUnavailable(Exception):
     pass
 
 
-async def explain(req: dict, fresh: bool = False) -> str:
-    """`fresh` skips the cache: the player asked to explain again."""
+async def _extend(fen: str, sans: list[str]) -> list[str]:
+    """The line's legal moves, played on by Stockfish from where it stops: to LINE_PLIES, then on (to at most
+    MAX_LINE_PLIES) until something happens after the opening exchange, a capture or a promotion, with a
+    move left to answer it. Ten engine moves per search, so every move comes from a fresh, deep search.
+
+    Without an engine (or if it fails) the line comes back as it was: the explanation just sees less.
+    """
+    board = chess.Board(fen)
+    out: list[str] = []
+    last_event = -1                              # ply of the last capture or promotion after the first two
+    for san in sans[:MAX_LINE_PLIES]:
+        try:
+            move = board.parse_san(san)
+        except ValueError:
+            break
+        if len(out) >= 2 and (board.is_capture(move) or move.promotion):
+            last_event = len(out)
+        board.push(move)
+        out.append(san)
+
+    def done() -> bool:
+        return (not out or board.is_game_over() or len(out) >= MAX_LINE_PLIES
+                or (len(out) >= LINE_PLIES and 0 <= last_event <= len(out) - 2))
+
+    while not done():
+        try:
+            from services import engine          # imported here: tests and engine-less setups never start Stockfish
+            pv = await engine.principal_variation(board)
+        except Exception as e:                    # FileNotFoundError when stockfish isn't installed, engine crashes, ...
+            log.warning("coach: couldn't extend a line with the engine: %r", e)
+            break
+        if not pv:
+            break
+        for move in pv[:10]:
+            if move not in board.legal_moves or done():
+                break
+            if board.is_capture(move) or move.promotion:
+                last_event = len(out)
+            out.append(board.san(move))
+            board.push(move)
+    return out
+
+
+async def explain(req: dict, fresh: bool = False) -> dict:
+    """{"text", "lines": {"best": [...], "played": [...]}}: the explanation and the (played-out) lines it was
+    written from, so the page can link the moves it names. `fresh` skips the cache ("Explain again")."""
+    rkey = json.dumps(req, sort_keys=True)     # keyed by the request: a new analysis (other lines) asks again
+    if not fresh and rkey in _cache:
+        _cache.move_to_end(rkey)
+        return _cache[rkey]
+
+    names = {"best_line": "best", "played_line": "played"}
+    present = [k for k in names if req.get(k) and req[k].get("moves")]
+    extended = await asyncio.gather(*(_extend(req["fen_before"], req[k]["moves"]) for k in present))
+    req = {**req, **{k: {**req[k], "moves": m} for k, m in zip(present, extended)}}
+    lines = {names[k]: m for k, m in zip(present, extended)}
     key = facts(req)
-    if not fresh and key in _cache:
-        _cache.move_to_end(key)
-        return _cache[key]
 
     global _client
     if _client is None:
@@ -220,7 +343,8 @@ async def explain(req: dict, fresh: bool = False) -> str:
     if not text:                                  # a refusal comes back as a refusal item, not output text
         raise CoachUnavailable("No explanation came back")
 
-    _cache[key] = text
+    result = {"text": text, "lines": lines}
+    _cache[rkey] = result
     if len(_cache) > CACHE_SIZE:
         _cache.popitem(last=False)
-    return text
+    return result

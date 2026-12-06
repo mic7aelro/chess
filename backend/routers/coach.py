@@ -1,4 +1,6 @@
 """/api/coach — a plain-language explanation of one move (services/coach.py, GPT-6 Luna)."""
+from typing import Literal
+
 import chess
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -29,6 +31,7 @@ class ExplainRequest(BaseModel):
     played_line: Line | None = None
     opening_name: str | None = Field(default=None, max_length=120)
     is_player: bool = False
+    player_side: Literal["w", "b"] | None = None   # which side the player is, when the app knows
     habit: Habit | None = None
     fresh: bool = False          # "Explain again": skip the cache
 
@@ -48,7 +51,7 @@ async def explain(body: ExplainRequest):
     if not coach.configured():
         raise HTTPException(status_code=503, detail="Explanations aren't set up on this server")
     try:
-        text = await coach.explain(body.model_dump(exclude={"fresh"}), fresh=body.fresh)
+        result = await coach.explain(body.model_dump(exclude={"fresh"}), fresh=body.fresh)
     except coach.CoachUnavailable as e:
         raise HTTPException(status_code=502, detail=str(e))
-    return {"text": text, "model": coach.MODEL}
+    return {**result, "model": coach.MODEL}

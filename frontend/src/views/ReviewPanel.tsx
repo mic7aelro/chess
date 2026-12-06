@@ -7,6 +7,7 @@ import { selectDisplay, useReview } from '@/store/review';
 import { useLive } from '@/store/live';
 import { EngineLines, LineRow } from '@/components/EngineLines';
 import { explainMove } from '@/lib/analysis/explain';
+import { linkMoves } from '@/lib/analysis/moveLinks';
 import { PanelHeader } from '@/components/PanelHeader';
 import { EvalGraph } from '@/components/EvalGraph';
 import { MoveList } from '@/components/MoveList';
@@ -19,7 +20,7 @@ import { TablebaseCard } from '@/components/TablebaseCard';
 import { BAD, CLASSIFICATION_LABEL, START_FEN, buildPgn, formatEval, positionKey, whiteToMove } from '@/lib/chess';
 import type { AnalysisResult, Classification, MoveEval, TopLine } from '@/types';
 import { isHabit, useHabits, usePersonal, type MoveHabit } from '@/lib/personal';
-import { cachedExplanation, explainKey, explainMove as askCoach, useCoachAvailable, type ExplainInput } from '@/lib/coach';
+import { cachedExplanation, explainKey, explainMove as askCoach, useCoachAvailable, type ExplainInput, type Explanation } from '@/lib/coach';
 
 export function ReviewPanel() {
   const s = useReview(useShallow((s) => ({
@@ -78,7 +79,8 @@ export function ReviewPanel() {
             {s.cursor === 0
               ? <ReviewSummary result={s.result!} onJump={jumpTo} habits={habitCounts} />
               : display.move && <Verdict move={display.move} cursor={s.cursor} fenBefore={s.cursor > 1 ? s.result!.moves[s.cursor - 2].fen : s.result!.starting_fen}
-                  habit={habits?.[s.cursor - 1] ?? null} isPlayer={!!personal.side && personal.for === s.result && whiteToMove(s.cursor > 1 ? s.result!.moves[s.cursor - 2].fen : s.result!.starting_fen) === (personal.side === 'w')} />}
+                  habit={habits?.[s.cursor - 1] ?? null} isPlayer={!!personal.side && personal.for === s.result && whiteToMove(s.cursor > 1 ? s.result!.moves[s.cursor - 2].fen : s.result!.starting_fen) === (personal.side === 'w')}
+                  playerSide={personal.for === s.result ? personal.side : null} />}
           </div>
         )}
 
@@ -165,7 +167,7 @@ const PHRASE: Record<Classification, string> = {
 };
 
 /** The selected move: verdict, a plain-language explanation and the engine's lines around it. */
-function Verdict({ move, cursor, fenBefore, habit, isPlayer }: { move: MoveEval; cursor: number; fenBefore: string; habit: MoveHabit | null; isPlayer: boolean }) {
+function Verdict({ move, cursor, fenBefore, habit, isPlayer, playerSide }: { move: MoveEval; cursor: number; fenBefore: string; habit: MoveHabit | null; isPlayer: boolean; playerSide: 'w' | 'b' | null }) {
   const cls = move.classification;
   const explanation = useMemo(() => explainMove({
     fenBefore, san: move.san, classification: cls,
@@ -195,6 +197,12 @@ function Verdict({ move, cursor, fenBefore, habit, isPlayer }: { move: MoveEval;
     st.playSan(moves);
   }
 
+  /** A move named in the explanation: its engine line on the board, at that move (← → step through it). */
+  function showMove(moves: string[], ply: number) {
+    playLine(moves);
+    useReview.getState().goToBranch(ply);
+  }
+
   return (
     <div key={cursor} className="card card-tone fade-up overflow-hidden" style={{ '--tone': color } as React.CSSProperties}>
       <div className="flex items-start gap-3 px-3 py-2.5">
@@ -211,9 +219,9 @@ function Verdict({ move, cursor, fenBefore, habit, isPlayer }: { move: MoveEval;
           {cls !== 'book' && (() => {
             const input: ExplainInput = {
               fenBefore, san: move.san, classification: cls, evalBefore: move.eval_before ?? 0, evalAfter: move.eval,
-              best: move.top_lines?.[0], played: move.played_line ?? undefined, openingName: move.opening_name, isPlayer, habit,
+              best: move.top_lines?.[0], played: move.played_line ?? undefined, openingName: move.opening_name, isPlayer, playerSide, habit,
             };
-            return <CoachNote key={explainKey(input)} input={input} />;   // new move or new analysis: start over
+            return <CoachNote key={explainKey(input)} input={input} onMove={showMove} />;   // new move or new analysis: start over
           })()}
         </div>
         {legacyBest && (
@@ -251,26 +259,35 @@ function HabitNote({ habit }: { habit: MoveHabit }) {
 }
 
 /** "Explain": a plain-language explanation from the backend coach, grounded in the engine's lines (lib/coach.ts). */
-function CoachNote({ input }: { input: ExplainInput }) {
+function CoachNote({ input, onMove }: { input: ExplainInput; onMove: (moves: string[], ply: number) => void }) {
   const available = useCoachAvailable();
-  const [text, setText] = useState<string | null>(() => cachedExplanation(input));
+  const [answer, setAnswer] = useState<Explanation | null>(() => cachedExplanation(input));
   const [state, setState] = useState<'idle' | 'loading' | 'error'>('idle');
   const [error, setError] = useState<string | null>(null);
   if (!available) return null;
   async function run(fresh = false) {
     setState('loading');
     try {
-      setText(await askCoach(input, { fresh }));
+      setAnswer(await askCoach(input, { fresh }));
       setState('idle');
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Couldn’t get an explanation');
       setState('error');
     }
   }
-  if (text) {
+  if (answer) {
+    const { text, lines } = answer;
     return (
       <div className="mt-2 rounded-[var(--r-sm)] bg-bg-3 px-2.5 py-2 text-[12.5px] leading-relaxed text-fg-0">
-        <span className={state === 'loading' ? 'opacity-50' : undefined}>{text}</span>
+        <span className={state === 'loading' ? 'opacity-50' : undefined}>
+          {linkMoves(text, input.fenBefore, lines).map((seg, i) => (typeof seg === 'string' ? seg : (
+            <button key={i} type="button" onClick={() => onMove(lines[seg.line] ?? [], seg.ply)}
+              className="font-mono font-semibold text-fg-0 underline decoration-fg-3 decoration-dotted underline-offset-2 hover:decoration-fg-0"
+              title={`Show the ${seg.line === 'best' ? 'better' : 'played'} line on the board from here`}>
+              {seg.text}
+            </button>
+          )))}
+        </span>
         <span className="mt-1 flex items-center justify-between gap-2 text-[11px] text-fg-3">
           <span>GPT-6 Luna, from Stockfish&rsquo;s lines</span>
           <button type="button" className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap hover:text-fg-1 disabled:opacity-60"

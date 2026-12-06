@@ -120,6 +120,8 @@ class _EnginePool:
 
 
 _pool = _EnginePool(ENGINE_WORKERS)
+# Playing explanation lines further: two at a time at most (best + played), so two small workers, not the review pool.
+_line_pool = _EnginePool(2)
 
 
 # ---------------------------------------------------------------------------
@@ -206,6 +208,12 @@ async def live_analysis(fen: str, multipv: int = 3, max_depth: int = LIVE_MAX_DE
         analysis.stop()
 
 
+async def principal_variation(board: chess.Board) -> list[chess.Move]:
+    """The engine's main line from `board` at review depth (deterministic: hash cleared per search)."""
+    infos = await _line_pool.analyse(board, multipv=1)
+    return list(infos[0].get("pv", [])) if infos else []
+
+
 async def eval_position(fen: str, depth: int = 18) -> dict[str, Any]:
     """One-shot evaluation (kept for API compatibility)."""
     result: dict[str, Any] = {"eval": 0, "top_lines": [], "depth": 0}
@@ -219,6 +227,7 @@ async def eval_position(fen: str, depth: int = 18) -> dict[str, Any]:
 async def shutdown() -> None:
     global _live_engine
     await _pool.close()
+    await _line_pool.close()
     if _live_engine is not None:
         try:
             await _live_engine.quit()
