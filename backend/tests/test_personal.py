@@ -9,7 +9,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 try:
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
-except ImportError:
+except (ImportError, RuntimeError):   # starlette raises RuntimeError when httpx is missing
     TestClient = None
 
 TRAP = "r1bqkbnr/pppp1ppp/8/4p3/2BnP3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4"   # after 3...Nd4

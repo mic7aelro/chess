@@ -26,6 +26,15 @@ A Chess.com-style game review and analysis tool built with a FastAPI backend and
 
 ## Run App
 
+**Everything, with the local AI tools** (habit model on the Apple GPU, Explain with GPT-6 Luna)
+```bash
+./scripts/setup-local.sh     # once: backend/.venv, torch + maia2, Maia-2 weights, npm install
+echo 'OPENAI_API_KEY=sk-...' >> backend/.env   # for the Explain button (backend/.env is gitignored)
+./scripts/local.sh           # backend :8000 + frontend :3000; Ctrl-C stops both
+```
+Habit/Slip tags appear on your own blitz and rapid games (save your chess.com username in Games → Chess.com).
+Retrain your model monthly from `ml/` (see `ml/README.md`), then `python export_profile.py <username>`.
+
 **Backend**
 ```bash
 cd backend

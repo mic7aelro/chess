@@ -11,6 +11,9 @@ Modes:
 """
 from __future__ import annotations
 
+import shutil
+from pathlib import Path
+
 import chess
 import torch
 from torch import nn
@@ -32,9 +35,16 @@ def device_auto() -> torch.device:
     return torch.device("cpu")
 
 
-def load_base(kind: str, device: torch.device, root: str = "maia2_models") -> nn.Module:
-    """Maia-2's released blitz or rapid weights (downloaded once from Google Drive by the maia2 package)."""
-    return maia_model.from_pretrained(type=kind, device=str(device), save_root=root)
+MAIA2_DIR = Path(__file__).resolve().parent / "maia2_models"      # shared with the backend (services/personal.py)
+
+
+def load_base(kind: str, device: torch.device, root: Path = MAIA2_DIR) -> nn.Module:
+    """Maia-2's released blitz or rapid weights (downloaded once from Google Drive by the maia2 package).
+    The architecture config ships in backend/maia2_config.yaml, so only the weights are downloaded."""
+    root.mkdir(parents=True, exist_ok=True)
+    if not (root / "config.yaml").exists():
+        shutil.copy(Path(__file__).resolve().parent.parent / "backend" / "maia2_config.yaml", root / "config.yaml")
+    return maia_model.from_pretrained(type=kind, device=str(device), save_root=str(root))
 
 
 def encode(fen: str, my_rating: int, opp_rating: int, move: str | None = None):

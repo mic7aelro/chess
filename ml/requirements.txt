@@ -1,4 +1,3 @@
-# Python 3.12 (maia2 supports 3.10–3.12; on 3.13 its pinned pyzstd doesn't load).
-chess==1.11.2
-requests==2.32.3
-maia2==0.10.0        # Maia-2 model code; brings torch. Weights download from Google Drive on first use.
+# Same environment as the backend: run scripts/setup-local.sh from the repo root, then use backend/.venv.
+-r ../backend/requirements.txt
+-r ../backend/requirements-local.txt

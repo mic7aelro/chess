@@ -1,1 +1,0 @@
-maia2==0.10.0   # personal model (services/personal.py); torch CPU is installed first by the Dockerfile

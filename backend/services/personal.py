@@ -1,9 +1,9 @@
 """A model of one player: Maia-2 plus that player's learned "you" vectors (trained in ml/, see ml/README.md).
 
-Maia-2's weights are public (MIT) and downloaded into MAIA2_DIR at image build time; what is personal is
-just 128 numbers per time class, committed in models/personal/<username>.json. Torch and maia2 are
-optional: without them (or without the weights) the model reports itself unavailable and the app
-simply shows no habit labels.
+A local tool (scripts/setup-local.sh installs torch + maia2; production doesn't). Maia-2's weights are
+public (MIT) and shared with ml/ in MAIA2_DIR; what is personal is just 128 numbers per time class,
+committed in models/personal/<username>.json. Without torch / maia2 / the weights the model reports
+itself unavailable and the app simply shows no habit labels. Runs on the Apple GPU (MPS) when present.
 
 The forward pass and the encoding mirror ml/personal.py, which the vectors were trained with.
 """
@@ -20,9 +20,11 @@ import chess
 
 log = logging.getLogger("personal")
 
-MODELS = Path(__file__).resolve().parent.parent / "models" / "personal"
-MAIA2_DIR = os.environ.get("MAIA2_DIR", str(Path(__file__).resolve().parent.parent / "maia2_models"))
-THREADS = int(os.environ.get("PERSONAL_THREADS", "2"))
+BACKEND = Path(__file__).resolve().parent.parent
+MODELS = BACKEND / "models" / "personal"
+# Shared with ml/ (gitignored), so the weights are downloaded once for training and serving.
+MAIA2_DIR = Path(os.environ.get("MAIA2_DIR", str(BACKEND.parent / "ml" / "maia2_models")))
+THREADS = int(os.environ.get("PERSONAL_THREADS", str(max(1, (os.cpu_count() or 2) // 2))))
 MAX_POSITIONS = 300
 
 _lock = threading.Lock()
@@ -43,15 +45,27 @@ def profile(user: str) -> dict | None:
     return json.loads(path.read_text()) if path.exists() else None
 
 
+def _device():
+    import torch
+
+    return torch.device("mps") if torch.backends.mps.is_available() else torch.device("cpu")   # Apple GPU when there is one
+
+
 def _base(kind: str):
-    """Maia-2's released weights (blitz or rapid), loaded once. Raises if torch / maia2 / weights are missing."""
+    """Maia-2's released weights (blitz or rapid), loaded once. Raises if torch / maia2 / weights are missing.
+    The architecture config ships with the backend (maia2_config.yaml), so only the weights are downloaded."""
     with _lock:
         if kind not in _base_cache:
+            import shutil
+
             import torch
             from maia2 import model as maia_model
 
             torch.set_num_threads(THREADS)
-            m = maia_model.from_pretrained(type=kind, device="cpu", save_root=MAIA2_DIR)
+            MAIA2_DIR.mkdir(parents=True, exist_ok=True)
+            if not (MAIA2_DIR / "config.yaml").exists():
+                shutil.copy(BACKEND / "maia2_config.yaml", MAIA2_DIR / "config.yaml")
+            m = maia_model.from_pretrained(type=kind, device=str(_device()), save_root=str(MAIA2_DIR))
             m.eval()
             _base_cache[kind] = m
         return _base_cache[kind]
@@ -114,9 +128,11 @@ def predict(user: str, positions: list[dict], top: int = 3) -> list[dict]:
         tc = pos.get("time_class", "blitz")
         yous.append(p["you"][p["classes"].index(tc) if tc in p["classes"] else 0])
 
+    dev = next(base.parameters()).device
     with torch.no_grad():
-        logits = _forward(base, torch.tensor(yous), torch.stack(boards), torch.tensor(es), torch.tensor(eo))
-        probs = logits.masked_fill(~torch.stack(legal), float("-inf")).softmax(dim=-1)
+        logits = _forward(base, torch.tensor(yous, device=dev), torch.stack(boards).to(dev),
+                          torch.tensor(es, device=dev), torch.tensor(eo, device=dev))
+        probs = logits.masked_fill(~torch.stack(legal).to(dev), float("-inf")).softmax(dim=-1).cpu()
 
     out = []
     for i, black in enumerate(flips):
