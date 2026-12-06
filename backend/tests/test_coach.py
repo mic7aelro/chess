@@ -26,11 +26,29 @@ class FactsTests(unittest.TestCase):
     def test_lines_are_replayed_with_captures_and_material(self):
         from services.coach import facts
         f = facts(REQ)
-        self.assertIn("4.Nxe5 (takes the pawn on e5) 4...Qg5 5.Nxf7 (takes the pawn on f7) 5...Qxg2 (takes the pawn on g2)", f)
-        self.assertIn("4.Nxd4 (takes the knight on d4)", f)
+        self.assertIn("4.Nxe5 (takes the pawn on e5) 4...Qg5 (attacks the undefended knight on e5, attacks the undefended pawn on g2) "
+                      "5.Nxf7 (takes the pawn on f7, attacks the undefended queen on g5, attacks the undefended rook on h8) "
+                      "5...Qxg2 (takes the pawn on g2, attacks the undefended rook on h1, attacks the undefended pawn on e4)", f)
+        self.assertIn("4.Nxd4 (takes the knight on d4) 4...exd4 (takes the knight on d4) 5.O-O.", f)
         self.assertIn("eval -1.5 for them", f)
         self.assertIn("the player you are coaching", f)
         self.assertIn("this is a habit", f)
+
+    def test_only_winnable_new_targets_are_listed(self):
+        from services.coach import _replay
+        import chess
+        text, _ = _replay(TRAP, ["Nxe5", "Qg5"], chess.WHITE)
+        self.assertNotIn("pawn on d2", text)          # the queen sees d2, but it is defended four times
+        self.assertNotIn("pawn on f7", text)          # 4.Nxe5 hits f7, which the bishop on c4 already attacked
+        self.assertNotIn("king", text)
+
+    def test_discovered_attacks_are_listed(self):
+        from services.coach import _replay
+        import chess
+        # 4...Nf6 uncovers the bishop on b7 against the undefended rook on h1 (the g2 pawn is gone).
+        fen = "rn1qkb1r/pbpppppp/1p6/3n4/8/8/PPPPPP1P/RNBQKBNR b KQkq - 0 4"
+        text, _ = _replay(fen, ["Nf6"], chess.BLACK)
+        self.assertIn("attacks the undefended rook on h1", text)
 
     def test_black_evals_are_from_black_side(self):
         from services.coach import _cp

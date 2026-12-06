@@ -6,7 +6,16 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+if [ -z "${PYTHON:-}" ]; then   # macOS's own python3 is 3.9: prefer a newer one when installed
+  for candidate in python3.13 python3.12 python3.11 python3.10 python3; do
+    if command -v "$candidate" >/dev/null; then PYTHON=$candidate; break; fi
+  done
+fi
 PY=${PYTHON:-python3}
+if ! "$PY" -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
+  echo "Needs Python 3.10 or newer; $PY is $($PY --version 2>&1). Install one (brew install python@3.12) or set PYTHON=..." >&2
+  exit 1
+fi
 if [ ! -d backend/.venv ]; then
   echo "Creating backend/.venv with $($PY --version)"
   "$PY" -m venv backend/.venv

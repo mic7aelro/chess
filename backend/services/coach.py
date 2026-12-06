@@ -1,9 +1,9 @@
 """Explain a move in plain language with OpenAI's GPT-6 Luna, from facts the engine already established.
 
 Language models are poor at calculating chess, so the model is never asked to find anything: python-chess
-replays Stockfish's lines here and lists exactly what happens in them (moves, captures, checks, material
-at the end, evals). The model's only job is to put those facts into two to four clear sentences, and the
-prompt forbids anything the facts don't show. Answers are cached per position and move.
+replays Stockfish's lines here and lists exactly what happens in them (moves, captures, checks, the
+pieces each move newly attacks and could win, material at the end, evals). The model's only job is to
+put those facts into two to four clear sentences, and the prompt forbids anything the facts don't show. Answers are cached per position and move.
 
 Needs OPENAI_API_KEY; without it the endpoint reports 503 and the app shows no Explain button.
 """
@@ -16,6 +16,8 @@ from collections import OrderedDict
 import openai
 import chess
 
+from services.classify import see
+
 log = logging.getLogger("coach")
 
 MODEL = os.environ.get("COACH_MODEL", "gpt-6-luna")
@@ -25,10 +27,11 @@ NAMES = {chess.PAWN: "pawn", chess.KNIGHT: "knight", chess.BISHOP: "bishop", che
 
 SYSTEM = """You are a chess coach explaining one move from a player's game review.
 
-You receive verified facts: the position, the move played, its classification, engine evaluations, and the engine's lines replayed move by move with every capture, check and the material balance at the end. Explain why the move earned its classification, using only those facts.
+You receive verified facts: the position, the move played, its classification, engine evaluations, and the engine's lines replayed move by move with every capture and check, the enemy pieces each move newly attacks (listed only when they could really be won: undefended, or attacked by something cheaper), and the material balance at the end. Explain why the move earned its classification, using only those facts.
 
 Rules:
 - Every concrete claim (a piece is lost, a square is attacked, a line wins material, mate follows) must be visible in the facts. Never invent tactics, threats or squares the lines don't show. If the lines don't make the reason concrete, describe it through the evaluation change and the better move instead.
+- Use the attacks to say why a move works or fails (a fork, a hanging piece, a piece left undefended). An attack on the last move of a line is unresolved: say it threatens the piece, not that it wins it.
 - Material counts cover only the moves shown, and lines are cut short. When a line's material change disagrees with its evaluation, trust the evaluation: never say a move wins material when the evaluation says it loses.
 - Name the better move and what it achieves, as the facts show it.
 - If a "personal model" fact is given, add one short sentence on what it means for the player: a habit (they tend to play this) is worth training; a slip (not their usual choice) was a one-off.
@@ -40,6 +43,34 @@ def _material(board: chess.Board, colour: chess.Color) -> int:
     return sum(VALUES.get(p.piece_type, 0) * (1 if p.color == colour else -1) for p in board.piece_map().values())
 
 
+def _targets(board: chess.Board, side: chess.Color) -> set[chess.Square]:
+    """Squares of the opponent's pieces (king aside) that `side` attacks."""
+    return {sq for sq in chess.SquareSet(board.occupied_co[not side])
+            if board.piece_type_at(sq) != chess.KING and board.is_attacked_by(side, sq)}
+
+
+def _new_attacks(before: set[chess.Square], board: chess.Board, side: chess.Color, skip: chess.Square) -> list[str]:
+    """What `side`'s last move newly attacks (moved piece or uncovered line) that it could actually win.
+
+    Only targets that static exchange says `side` would win if it were its move: undefended pieces, or ones
+    attacked by something cheaper. A queen eyeing a well-defended pawn is not listed, so the model has no
+    idle "attack" to build a threat from.
+    """
+    probe = board.copy(stack=False)
+    probe.turn = side
+    probe.ep_square = None
+    found = []
+    for sq in _targets(board, side) - before - {skip}:
+        gain = see(probe, sq)
+        if gain <= 0:
+            continue
+        piece = board.piece_type_at(sq)
+        name = f"{NAMES[piece]} on {chess.square_name(sq)}"
+        defended = bool(board.attackers(not side, sq))
+        found.append((VALUES[piece], f"attacks the {name}" if defended else f"attacks the undefended {name}"))
+    return [text for _, text in sorted(found, key=lambda f: -f[0])[:3]]
+
+
 def _replay(fen: str, sans: list[str], mover: chess.Color, max_plies: int = 8) -> tuple[str, int] | None:
     """A line as numbered moves with what each one does, and the mover's material balance at its end."""
     board = chess.Board(fen)
@@ -49,18 +80,22 @@ def _replay(fen: str, sans: list[str], mover: chess.Color, max_plies: int = 8) -
             move = board.parse_san(san)
         except ValueError:
             break
-        num = f"{board.fullmove_number}." if board.turn == chess.WHITE else f"{board.fullmove_number}..."
+        side = board.turn
+        num = f"{board.fullmove_number}." if side == chess.WHITE else f"{board.fullmove_number}..."
         notes = []
         captured = board.piece_at(move.to_square) or (board.piece_at(chess.square(chess.square_file(move.to_square), chess.square_rank(move.from_square))) if board.is_en_passant(move) else None)
         if captured:
             notes.append(f"takes the {NAMES[captured.piece_type]} on {chess.square_name(move.to_square)}")
         if move.promotion:
             notes.append(f"promotes to a {NAMES[move.promotion]}")
+        before = _targets(board, side)
         board.push(move)
         if board.is_checkmate():
             notes.append("checkmate")
-        elif board.is_check():
-            notes.append("check")
+        else:
+            if board.is_check():
+                notes.append("check")
+            notes += _new_attacks(before, board, side, skip=move.to_square)
         parts.append(f"{num}{san}" + (f" ({', '.join(notes)})" if notes else ""))
     if not parts:
         return None
