@@ -2,10 +2,11 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { Eye, EyeOff, Flag, Loader2, RotateCcw, Sparkles } from 'lucide-react';
+import { Eye, EyeOff, Flag, Flame, Loader2, RotateCcw, Sparkles, X } from 'lucide-react';
 import { BoardArea } from '@/components/BoardArea';
 import { EngineLines } from '@/components/EngineLines';
-import { LEVELS, playFen, usePlay } from '@/store/play';
+import { LEVELS, opponentName, playFen, usePlay, type Opponent } from '@/store/play';
+import { STYLE_BOTS } from '@/lib/styleBots';
 import { useLive, useLiveEngine } from '@/store/live';
 import { useReview } from '@/store/review';
 import { fetchOpening } from '@/lib/api';
@@ -15,6 +16,7 @@ import { PanelHeader } from '@/components/PanelHeader';
 export function PlayBoard() {
   const p = usePlay(useShallow((s) => ({
     frames: s.frames, idx: s.idx, color: s.color, phase: s.phase, thinking: s.thinking, showEval: s.showEval, level: s.level,
+    start: s.start, opponent: s.opponent,
   })));
   const move = usePlay((s) => s.move);
   const view = usePlay((s) => s.view);
@@ -24,7 +26,7 @@ export function PlayBoard() {
   const evalCp = useLive((l) => l.stableEval);
 
   const frame = p.idx >= 0 ? p.frames[p.idx] : null;
-  const engineName = `Stockfish · ${LEVELS[p.level].label}`;
+  const engineName = opponentName(p.opponent, p.level);
   const wtm = whiteToMove(fen);
   const you = { name: 'You', active: p.phase === 'playing' && wtm === (p.color === 'white') };
   const engine = {
@@ -62,11 +64,11 @@ export function PlayBoard() {
 export function PlayPanel() {
   const p = usePlay(useShallow((s) => ({
     phase: s.phase, color: s.color, level: s.level, frames: s.frames, idx: s.idx, outcome: s.outcome,
-    showEval: s.showEval, error: s.error,
+    showEval: s.showEval, error: s.error, opponent: s.opponent, start: s.start, botTags: s.botTags,
   })));
   const a = usePlay(useShallow((s) => ({
-    setColor: s.setColor, setLevel: s.setLevel, start: s.start, resign: s.resign, reset: s.reset,
-    toggleEval: s.toggleEval, view: s.view, pgn: s.pgn,
+    setColor: s.setColor, setLevel: s.setLevel, begin: s.begin, resign: s.resign, reset: s.reset,
+    toggleEval: s.toggleEval, view: s.view, pgn: s.pgn, setOpponent: s.setOpponent, setStart: s.setStart,
   })));
   const opening = useOpening(p.phase !== 'setup' ? playFen(p) : null);
 
@@ -75,14 +77,39 @@ export function PlayPanel() {
     a.reset();
     const r = useReview.getState();
     r.setReviewId(null);
+    if (r.flipped !== (p.color === 'black')) r.flip(); // review from your side of the board
     r.review(pgn);
   }
 
   if (p.phase === 'setup') {
     return (
       <div className="flex h-full flex-col">
-        <PanelHeader title="Play Stockfish" />
+        <PanelHeader title="Play" />
         <div className="flex flex-col gap-5 p-4">
+          <div className="flex flex-col gap-2">
+            <span className="label">Opponent</span>
+            <div className="segmented">
+              {(['stockfish', 'tal', 'kasparov'] as Opponent[]).map((o) => (
+                <button key={o} type="button" aria-pressed={p.opponent === o} onClick={() => a.setOpponent(o)}>
+                  {o === 'stockfish' ? 'Stockfish' : STYLE_BOTS[o].name.replace(' style', '')}
+                </button>
+              ))}
+            </div>
+            <p className="text-[12px] leading-relaxed text-fg-3">
+              {p.opponent === 'stockfish'
+                ? 'Plain Stockfish, weakened to the strength you pick.'
+                : `${STYLE_BOTS[p.opponent].blurb} A style inspired by ${p.opponent === 'tal' ? 'Mikhail Tal' : 'Garry Kasparov'}: Stockfish’s candidate moves, chosen for attack.`}
+            </p>
+          </div>
+          {p.start && (
+            <div className="flex flex-col gap-2">
+              <span className="label">Start from</span>
+              <div className="card flex items-center justify-between gap-2 px-3 py-2">
+                <span className="truncate text-[12.5px] text-fg-1">{p.start.name}</span>
+                <button type="button" className="icon-btn" onClick={() => a.setStart(null)} aria-label="Start from the initial position instead"><X size={15} /></button>
+              </div>
+            </div>
+          )}
           <div className="flex flex-col gap-2">
             <span className="label">Play as</span>
             <div className="segmented">
@@ -96,7 +123,7 @@ export function PlayPanel() {
           <div className="flex flex-col gap-2">
             <div className="flex items-baseline justify-between">
               <span className="label">Strength</span>
-              <span className="text-[12px] text-fg-2">{LEVELS[p.level].elo}</span>
+              {p.opponent === 'stockfish' && <span className="text-[12px] text-fg-2">{LEVELS[p.level].elo}</span>}
             </div>
             <div className="segmented">
               {LEVELS.map((l, i) => (
@@ -104,7 +131,7 @@ export function PlayPanel() {
               ))}
             </div>
           </div>
-          <button type="button" className="btn btn-primary btn-lg mt-1 w-full" onClick={a.start}>Start game</button>
+          <button type="button" className="btn btn-primary btn-lg mt-1 w-full" onClick={a.begin}>Start game</button>
           <p className="text-[12px] leading-relaxed text-fg-3">
             When the game ends, send it straight to a full review.
           </p>
@@ -116,7 +143,7 @@ export function PlayPanel() {
   return (
     <div className="flex h-full min-h-0 flex-col">
       <PanelHeader
-        title={p.phase === 'over' ? p.outcome : 'Playing Stockfish'}
+        title={p.phase === 'over' ? p.outcome : `Playing ${opponentName(p.opponent, p.level)}`}
         actions={
           <button type="button" className="icon-btn" onClick={a.toggleEval} title={p.showEval ? 'Hide engine' : 'Show engine'} aria-label={p.showEval ? 'Hide engine' : 'Show engine'}>
             {p.showEval ? <EyeOff size={17} /> : <Eye size={17} />}
@@ -124,6 +151,14 @@ export function PlayPanel() {
         }
       />
       <div className="flex min-h-0 flex-1 flex-col gap-3 p-3">
+        {p.start && !opening && (
+          <p className="truncate px-1 text-[12.5px] text-fg-1">{p.start.name}</p>
+        )}
+        {p.botTags && p.botTags.ply === p.idx && p.opponent !== 'stockfish' && (
+          <p key={p.botTags.ply} className="card card-tone fade-up flex items-center gap-2 px-3 py-2 text-[12.5px] text-fg-0" style={{ '--tone': 'var(--c-mistake)' } as React.CSSProperties}>
+            <Flame size={15} className="shrink-0" /> {STYLE_BOTS[p.opponent].name.replace(' style', '')} goes for it: {p.botTags.tags.join(', ')}
+          </p>
+        )}
         {opening && (
           <p className="truncate px-1 text-[12.5px] text-fg-1"><span className="font-mono text-fg-3">{opening.eco}</span> {opening.name}</p>
         )}
@@ -154,10 +189,10 @@ function PlayLines({ fen }: { fen: string }) {
 }
 
 function PlayMoves() {
-  const { frames, idx, view } = usePlay(useShallow((s) => ({ frames: s.frames, idx: s.idx, view: s.view })));
+  const { frames, idx, view, start } = usePlay(useShallow((s) => ({ frames: s.frames, idx: s.idx, view: s.view, start: s.start })));
   if (!frames.length) return <p className="px-4 py-8 text-center text-[13px] text-fg-3">Your move.</p>;
   const rows: { num: number; w?: number; b?: number }[] = [];
-  let fen = START_FEN;
+  let fen = start?.fen ?? START_FEN;
   frames.forEach((f, i) => {
     const num = moveNumber(fen);
     if (whiteToMove(fen)) rows.push({ num, w: i });

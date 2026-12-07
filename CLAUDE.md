@@ -58,7 +58,7 @@ chess/
 │   │   │   ├── layout.tsx
 │   │   │   └── globals.css      # Design tokens + primitives (.btn, .card, .field, .segmented, .move-cell)
 │   │   ├── store/               # zustand: review.ts (game, cursor, side line, review run), play.ts, live.ts
-│   │   ├── views/               # ReviewBoard / ReviewPanel, PlayView, GamesPanel (board + panel per view)
+│   │   ├── views/               # ReviewBoard / ReviewPanel, PlayView, TrainView, GamesPanel (board + panel per view)
 │   │   ├── components/
 │   │   │   ├── Board.tsx        # react-chessboard wrapper: highlights, arrows, classification badge
 │   │   │   ├── BoardArea.tsx    # Player strips + eval bar + board + nav, sized by ResizeObserver
@@ -108,6 +108,8 @@ chess/
 - **Installable, works offline (PWA)** — `app/manifest.ts`, icons in `public/icons` + `app/icon.svg` / `app/apple-icon.png`, hand-written service worker `public/sw.js` (registered in production only by `components/ServiceWorker.tsx`; dev unregisters it). Caches the page, every `/_next/static` asset and the Lite engine; reviews, play and live lines work offline, the library, Games tab and opening book need a connection. Bump `VERSION` in sw.js to drop old caches
 - **Library** — save/load games with folder organisation, stored in MongoDB Atlas
 - **Free play mode** — play from start position, then hit Review to analyse
+- **Attacking trainer (Train tab)** — `views/TrainView.tsx`: Black repertoire lines for the Sicilian Dragon, the King's Indian and the anti-Sicilian / London / Trompowsky sidelines (`lib/trainerLines.ts`, every move checked against the Lichess masters DB), each with a plan and idea chips; one click adds a line to the Black repertoire (stops where your repertoire already plays something else) or spars from its end against a style bot. Plan and next pieces: `docs/ATTACKING_TRAINER_PLAN.md`
+- **Style bots (Tal / Kasparov)** — Play's Opponent picker. Stockfish MultiPV 5 at full strength; `lib/styleBots.ts` picks among moves within a per-level margin of the best, with bonuses from `lib/attack.ts` (checks, king-zone pressure, pawn storms, SEE-confirmed sacrifices; queen trades penalised). Inspired-by styles, not models of the players. Play also starts from any FEN (`usePlay.spar`) and reviews from your side
 - **World Championship 2026** — Games view loads Gukesh–Sindarov live from the Lichess broadcast (`WORLD_CHAMPIONSHIP.tourId` in `lib/sources.ts`), shows the match score, polls every 60 s while a game is live; one click reviews a game
 - **Chess.com import** — Games view fetches a player's monthly archives from the chess.com public API (CORS-enabled, straight from the browser); username remembered in localStorage, board oriented to the player's colour
 - **Auto-open finished chess.com games** — `lib/autoOpen.ts` (mounted in `page.tsx`): chess.com has no webhooks, so while the site is visible it polls the remembered player's current month (`fetchRecentGames`, `cache: 'no-cache'` → 304 when unchanged): immediately on returning to the tab/app, every 15 s for 3 min, then every 60 s. A game newer than `chesscom-last-seen:<user>` (and < 2 h old) opens and starts its review; during play, a drill or another review it shows a toast with a Review button instead. First run only records a baseline. Toggle in the Chess.com tab (`chesscom-auto-open`, on by default)
