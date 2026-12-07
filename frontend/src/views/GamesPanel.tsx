@@ -273,7 +273,7 @@ function ChessCom() {
   const abort = useRef<AbortController | null>(null);
   const openGame = useOpenGame();
 
-  const loadMonth = useCallback(async (m: ArchiveMonth) => {
+  const loadMonth = useCallback(async (m: ArchiveMonth, fresh = false) => {
     abort.current?.abort();
     const controller = new AbortController();
     abort.current = controller;
@@ -281,7 +281,7 @@ function ChessCom() {
     setLoading(true);
     setError(null);
     try {
-      setGames(await fetchMonth(m, controller.signal));
+      setGames(await fetchMonth(m, controller.signal, { fresh }));
     } catch (e) {
       if (!controller.signal.aborted) setError(networkError(e, 'Loading chess.com games', 'Could not reach chess.com'));
     } finally {
@@ -364,7 +364,7 @@ function ChessCom() {
             {months.map((m) => <option key={m.url} value={m.url}>{monthLabel(m)}</option>)}
           </select>
           {month && (
-            <button type="button" className="icon-btn !h-9 !w-9 shrink-0" onClick={() => loadMonth(month)} disabled={loading} aria-label="Refresh month" title="Refresh">
+            <button type="button" className="icon-btn !h-9 !w-9 shrink-0" onClick={() => loadMonth(month, true)} disabled={loading} aria-label="Refresh month" title="Refresh">
               <RefreshCw size={15} className={loading ? 'animate-spin' : ''} />
             </button>
           )}

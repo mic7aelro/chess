@@ -7,7 +7,7 @@
  * current monthly archive: right away whenever the page comes back into view (you finished a game in
  * the chess.com app and switched over), every 15 s for the next few minutes (the archive lags a
  * game's end by a little), then every minute. A game newer than the last one seen opens and starts
- * its review. Requests revalidate with chess.com, so an unchanged archive costs a 304.
+ * its review. Each check gets past chess.com's CDN copy, which can be minutes old (see monthFetchUrl).
  */
 import { useEffect, useSyncExternalStore } from 'react';
 import { useReview } from '@/store/review';
@@ -108,6 +108,8 @@ export function useChessComAutoOpen(toast: Toast) {
       const asWhite = game.white.username.toLowerCase() === user.toLowerCase();
       const opponent = asWhite ? game.black.username : game.white.username;
       const st = useReview.getState();
+      // Already on screen (you pasted its PGN, whose [Link] names the game): leave it be.
+      if (st.pgn.includes(game.url)) return;
       // Don't take over a game being played here, a repertoire drill, or another review in progress.
       if (st.running || st.view === 'play' || st.view === 'repertoire') {
         toast(`New game vs ${opponent}`, 'info', { label: 'Review', onClick: () => open(game, user) });
