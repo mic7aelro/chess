@@ -39,12 +39,12 @@ You described it as "a Rust dict I can export". In memory it is exactly that: ga
 | | **SQLite** (`rusqlite`, bundled) — recommended | **JSON files** (one per game + `index.json`) |
 |---|---|---|
 | Saving a game | One row write. Atomic, so a crash can't corrupt anything | Write one file and rewrite the index (atomic via temp file + rename) |
-| Size | Each analysis is ~100–300 KB (engine lines per move). 1,000 games ≈ 200 MB, which is fine | Same data spread over files. Fine too |
+| Size | An analysis is ~35 KB per 50 plies (measured: engine lines per move), so ~60 KB a typical game and ~60 MB per 1,000 games. Fine | Same data spread over files. Fine too |
 | Duplicates | `UNIQUE(source_url)` | Checked in Rust against the index |
 | Read it by hand | `sqlite3` or any DB viewer | Open the folder and read the files |
 | Export | Generated on demand | Generated on demand (or copy the folder) |
 
-A **single** JSON dict file is the one shape I'd rule out. Every save would rewrite the whole file, which runs into hundreds of MB after a few hundred reviewed games, and a crash mid-write loses everything.
+A **single** JSON dict file is the one shape I'd rule out. Every save would rewrite the whole file (tens of MB once you have a few hundred reviewed games), the whole library would have to be in memory, and a crash mid-write loses everything.
 
 SQLite tables mirror today's Mongo documents, so the frontend types don't change:
 - `folders(id, name, created_at)`
