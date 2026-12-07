@@ -5,6 +5,7 @@ import type { TopLine } from '@/types';
 import { liveEngine, playEngine } from './engines';
 import { parseUci } from '@/lib/analysis/classify';
 import type { EngineFlavor, UciLine } from './uci';
+import { PLAY_STRENGTH } from './strength';
 
 export interface LiveUpdate { depth: number; eval: number; lines: TopLine[]; done: boolean }
 
@@ -51,24 +52,14 @@ export async function runLive(
   if (top.length) opts.onUpdate({ depth: result.lines[0].depth, eval: top[0].eval, lines: top, done: true });
 }
 
-// UCI_Elo bottoms out at 1320; weaker levels use Skill Level and a short think (mirrors the backend).
-const SKILL: Record<number, { elo?: number; skill: number; ms: number }> = {
-  0: { skill: 0, ms: 50 },
-  5: { skill: 3, ms: 150 },
-  11: { elo: 1500, skill: 11, ms: 1000 },
-  16: { elo: 2000, skill: 16, ms: 1000 },
-  20: { skill: 20, ms: 1000 },
-};
-
 export interface EngineMove { move: string | null; san: string | null; from_sq: string | null; to_sq: string | null; fen: string }
 
 export async function bestMove(fen: string, skillLevel: number, flavor: EngineFlavor, signal?: AbortSignal): Promise<EngineMove> {
   const board = new Chess(fen);
   if (board.isGameOver()) return { move: null, san: null, from_sq: null, to_sq: null, fen };
-  const cfg = SKILL[skillLevel] ?? SKILL[20];
+  const cfg = PLAY_STRENGTH[skillLevel] ?? PLAY_STRENGTH[20];
   const engine = playEngine(flavor);
-  engine.setOption('UCI_LimitStrength', cfg.elo != null);
-  if (cfg.elo != null) engine.setOption('UCI_Elo', cfg.elo);
+  engine.setOption('UCI_LimitStrength', false);
   engine.setOption('Skill Level', cfg.skill);
   const { bestmove } = await engine.search(fen, { movetime: cfg.ms, multipv: 1, signal });
   if (!bestmove) throw new Error('The engine found no move');

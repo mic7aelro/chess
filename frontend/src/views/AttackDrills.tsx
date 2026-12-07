@@ -1,7 +1,6 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Chess } from 'chess.js';
 import { Check, ExternalLink, Eye, Flame, Lightbulb, Loader2, ScanSearch, SkipForward, X } from 'lucide-react';
 import { BoardArea } from '@/components/BoardArea';
 import { PanelHeader } from '@/components/PanelHeader';
@@ -10,30 +9,19 @@ import { useToast } from '@/components/Toast';
 import { CHESSCOM_USER_KEY } from '@/lib/autoOpen';
 import { getReview, getReviews } from '@/lib/library';
 import {
-  acceptsMove, addDrills, dueCount, drillsFromReview, fetchPuzzle, loadDeck, nextDue, record, saveDeck, userSide,
+  addDrills, dueCount, drillsFromReview, fetchPuzzle, loadDeck, nextDue, record, saveDeck, userSide,
   emptyDeck, type Deck, type Drill, type PuzzleLevel,
 } from '@/lib/drills';
 import { alsoWorks } from '@/lib/engine/drillCheck';
 import { engineFlavor } from '@/store/engine';
 import { START_FEN } from '@/lib/chess';
 import { useReview } from '@/store/review';
-
-interface Step { fen: string; san: string; from: string; to: string }
-type Status = 'idle' | 'loading' | 'solving' | 'checking' | 'solved' | 'failed';
+import { usePuzzleSolver } from '@/lib/puzzleSolver';
+import { BUSY_MESSAGE, LichessBusy } from '@/lib/lichessPuzzles';
 
 const COLOR_KEY = 'attack-drills-color';
 const LEVEL_KEY = 'attack-drills-level';
 const SCAN_LIMIT = 40;   // most recent saved games to look through
-
-function play(fen: string, uci: string): Step | null {
-  try {
-    const c = new Chess(fen);
-    const m = c.move({ from: uci.slice(0, 2), to: uci.slice(2, 4), promotion: uci[4] ?? 'q' });
-    return { fen: c.fen(), san: m.san, from: m.from, to: m.to };
-  } catch {
-    return null;
-  }
-}
 
 function sideName(fen: string) {
   return fen.split(' ')[1] === 'w' ? 'White' : 'Black';
@@ -42,16 +30,10 @@ function sideName(fen: string) {
 export function AttackDrills({ switcher }: { switcher: React.ReactNode }) {
   const { toast } = useToast();
   const [deck, setDeck] = useState<Deck>(emptyDeck);
-  const [drill, setDrill] = useState<Drill | null>(null);
-  const [path, setPath] = useState<Step[]>([]);
-  const [idx, setIdx] = useState(0);                 // next solution move to find
-  const [status, setStatus] = useState<Status>('idle');
-  const [missedOnce, setMissedOnce] = useState(false);
-  const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+  const [loading, setLoading] = useState(false);
   const [color, setColor] = useState<'black' | 'both'>('black');
   const [level, setLevel] = useState<PuzzleLevel>('normal');
   const [scanning, setScanning] = useState(false);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const abort = useRef<AbortController | null>(null);
 
   // The deck and settings live in localStorage: read them after mount (the page is prerendered).
@@ -61,120 +43,42 @@ export function AttackDrills({ switcher }: { switcher: React.ReactNode }) {
     const l = localStorage.getItem(LEVEL_KEY);
     if (l === 'easier' || l === 'harder') setLevel(l);
   }, []);
-  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); abort.current?.abort(); }, []);
+  useEffect(() => () => abort.current?.abort(), []);
 
   const update = useCallback((f: (d: Deck) => Deck) => {
     setDeck((d) => { const n = f(d); saveDeck(n); return n; });
   }, []);
 
-  const fen = path.length ? path[path.length - 1].fen : drill?.fen ?? '';
-  const last = path[path.length - 1] ?? null;
-
-  function begin(d: Drill) {
-    if (timer.current) clearTimeout(timer.current);
-    setDrill(d);
-    setPath([]);
-    setIdx(0);
-    setMissedOnce(false);
-    setFeedback(null);
-    setStatus('solving');
-  }
+  const solver = usePuzzleSolver({
+    onWrong: 'retry',
+    // Another attacking move may be just as good: ask the engine before saying no.
+    alsoWorks: (d, uci, signal) => (d.source === 'game' ? alsoWorks(d, uci, engineFlavor(), signal) : null),
+    onDone: (d, _solved, clean) => update((deck) => record(deck, d.id, clean)),
+  });
+  const { drill, path, fen, last, status, feedback, missedOnce, begin, onMove } = solver;
 
   async function next() {
     abort.current?.abort();
+    solver.stop();
     const due = nextDue(deck, Date.now(), drill?.id);
     if (due) { begin(due); return; }
     const controller = new AbortController();
     abort.current = controller;
-    setStatus('loading');
+    setLoading(true);
     try {
       const p = await fetchPuzzle({ color: color === 'black' ? 'black' : undefined, level, signal: controller.signal });
       update((d) => addDrills(d, [p]));
       begin(p);
+      setLoading(false);
     } catch (e) {
       if (controller.signal.aborted) return;
-      setStatus(drill ? 'solved' : 'idle');
-      toast(e instanceof Error && e.message.includes('Lichess') ? 'Couldn’t get a puzzle from Lichess' : 'Couldn’t load the next drill', 'error');
+      setLoading(false);
+      toast(e instanceof LichessBusy ? BUSY_MESSAGE : e instanceof Error && e.message.includes('Lichess') ? 'Couldn’t get a puzzle from Lichess' : 'Couldn’t load the next drill', 'error');
     }
-  }
-
-  function finish(solved: boolean) {
-    if (!drill) return;
-    update((d) => record(d, drill.id, solved && !missedOnce));
-    setStatus(solved ? 'solved' : 'failed');
-  }
-
-  function accept(step: Step, at: number, note?: string) {
-    if (!drill) return;
-    const after = [...path, step];
-    setPath(after);
-    if (at + 1 >= drill.solution.length) {
-      setFeedback({ ok: true, text: note ?? (missedOnce ? 'Got it, on the second try.' : 'Correct!') });
-      finish(true);
-      return;
-    }
-    // The opponent's reply from the puzzle, then your next move.
-    setFeedback({ ok: true, text: 'Good. Keep going.' });
-    setStatus('checking');
-    timer.current = setTimeout(() => {
-      const reply = play(step.fen, drill.solution[at + 1]);
-      if (reply) setPath((p) => [...p, reply]);
-      setIdx(at + 2);
-      if (at + 2 >= drill.solution.length) { setFeedback({ ok: true, text: 'Correct!' }); finish(true); }
-      else setStatus('solving');
-    }, 450);
-  }
-
-  function wrong() {
-    setMissedOnce(true);
-    setFeedback({ ok: false, text: 'Not this one. Look again.' });
-    setStatus('solving');
-  }
-
-  function onMove(from: string, to: string): boolean {
-    if (!drill || status !== 'solving') return false;
-    const step = play(fen, `${from}${to}`);
-    if (!step) return false;
-    const c = new Chess(fen);
-    const uci = c.move({ from, to, promotion: 'q' }).lan;
-    if (acceptsMove(fen, drill.solution[idx], uci)) { accept(step, idx); return true; }
-    if (drill.source === 'game' && idx === 0) {
-      // Another attacking move may be just as good: ask the engine before saying no.
-      setStatus('checking');
-      setFeedback(null);
-      const controller = new AbortController();
-      abort.current = controller;
-      alsoWorks(drill, uci, engineFlavor(), controller.signal)
-        .then((ok) => {
-          if (controller.signal.aborted) return;
-          const bestSan = drill.line?.[0];
-          if (ok) accept(step, 0, `That works too. The engine’s move was ${bestSan}.`);
-          else wrong();
-        })
-        .catch(() => { if (!controller.signal.aborted) wrong(); });
-      return false;
-    }
-    wrong();
-    return false;
   }
 
   function reveal() {
-    if (!drill) return;
-    abort.current?.abort();
-    if (timer.current) clearTimeout(timer.current);
-    let at = fen;
-    const steps: Step[] = [];
-    for (const u of drill.solution.slice(idx)) {
-      const s = play(at, u);
-      if (!s) break;
-      steps.push(s);
-      at = s.fen;
-    }
-    setPath((p) => [...p, ...steps]);
-    setMissedOnce(true);
-    setFeedback({ ok: false, text: 'Here’s the solution. It comes back soon.' });
-    update((d) => record(d, drill.id, false));
-    setStatus('failed');
+    solver.reveal('Here’s the solution. It comes back soon.');
   }
 
   async function scanGames() {
@@ -215,7 +119,7 @@ export function AttackDrills({ switcher }: { switcher: React.ReactNode }) {
   const due = dueCount(deck);
   const mine = deck.drills.filter((d) => d.source === 'game').length;
   const orientation = drill && sideName(drill.fen) === 'Black' ? 'black' : 'white';
-  const solving = status === 'solving' || status === 'checking';
+  const solving = !loading && (status === 'solving' || status === 'checking');
   const done = status === 'solved' || status === 'failed';
 
   const board = (
@@ -284,8 +188,8 @@ export function AttackDrills({ switcher }: { switcher: React.ReactNode }) {
                 <button type="button" className="btn btn-ghost" onClick={next} title="Skip this one for now"><SkipForward size={15} /></button>
               </>
             ) : (
-              <button type="button" className="btn btn-primary w-full" onClick={next} disabled={status === 'loading'}>
-                {status === 'loading' ? <><Loader2 size={15} className="animate-spin" /> Getting a puzzle…</> : drill ? 'Next drill' : 'Start'}
+              <button type="button" className="btn btn-primary w-full" onClick={next} disabled={loading}>
+                {loading ? <><Loader2 size={15} className="animate-spin" /> Getting a puzzle…</> : drill ? 'Next drill' : 'Start'}
               </button>
             )}
           </div>
