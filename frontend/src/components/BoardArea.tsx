@@ -3,7 +3,7 @@
 import { memo, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowDownUp, ChevronFirst, ChevronLast, ChevronLeft, ChevronRight } from 'lucide-react';
 import type { Arrow } from 'react-chessboard';
-import { Board } from './Board';
+import { Board, type Premove } from './Board';
 import { EvalBar } from './EvalBar';
 import type { Classification } from '@/types';
 
@@ -24,6 +24,7 @@ interface Props {
   nav?: { first: () => void; prev: () => void; next: () => void; last: () => void; canPrev: boolean; canNext: boolean };
   onFlip?: () => void;
   interactive?: boolean;
+  premove?: Premove | null;
   footer?: React.ReactNode;
 }
 
@@ -76,6 +77,7 @@ function BoardAreaImpl(p: Props) {
               arrows={p.arrows}
               badge={p.badge}
               interactive={p.interactive}
+              premove={p.premove}
             />
           </div>
           <Strip player={p.bottom} offset={showEval} k={k} />
