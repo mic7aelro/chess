@@ -14,6 +14,9 @@ import { STYLE_BOTS, type StyleId } from '@/lib/styleBots';
 import { LEVELS, usePlay } from '@/store/play';
 import { useReview } from '@/store/review';
 import type { RepertoireMove } from '@/types';
+import { AttackDrills } from './AttackDrills';
+
+const MODE_KEY = 'train-mode';
 
 function stepsOf(line: TrainerLine): LineStep[] {
   const board = new Chess();
@@ -52,6 +55,9 @@ function moveLabel(steps: LineStep[], i: number) {
 
 export function TrainView() {
   const { toast } = useToast();
+  const [mode, setMode] = useState<'lines' | 'drills'>('lines');
+  useEffect(() => { if (localStorage.getItem(MODE_KEY) === 'drills') setMode('drills'); }, []);
+  function switchMode(m: 'lines' | 'drills') { setMode(m); localStorage.setItem(MODE_KEY, m); }
   const [lineId, setLineId] = useState(LINES[0].id);
   const line = LINES.find((l) => l.id === lineId) ?? LINES[0];
   const steps = useMemo(() => stepsOf(line), [line]);
@@ -84,6 +90,7 @@ export function TrainView() {
 
   // Arrow keys step through the line (page.tsx leaves them to this view).
   useEffect(() => {
+    if (mode !== 'lines') return;
     function onKey(e: KeyboardEvent) {
       const t = e.target as HTMLElement | null;
       if (t && (t.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(t.tagName))) return;
@@ -95,7 +102,7 @@ export function TrainView() {
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [steps.length]);
+  }, [steps.length, mode]);
 
   function spar(opponent: StyleId) {
     usePlay.getState().spar({
@@ -136,6 +143,14 @@ export function TrainView() {
     canPrev: ply > 0, canNext: ply < steps.length,
   };
 
+  const switcher = (
+    <div className="segmented">
+      <button type="button" aria-pressed={mode === 'lines'} onClick={() => switchMode('lines')}>Openings</button>
+      <button type="button" aria-pressed={mode === 'drills'} onClick={() => switchMode('drills')}>Attack drills</button>
+    </div>
+  );
+  if (mode === 'drills') return <AttackDrills switcher={switcher} />;
+
   const board = (
     <BoardArea
       fen={fen}
@@ -155,6 +170,7 @@ export function TrainView() {
     <div className="flex h-full min-h-0 flex-col">
       <PanelHeader title="Attacking trainer" />
       <div ref={scroller} className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-3">
+        {switcher}
         <section className="card flex flex-col gap-3 p-3">
           <div>
             <p className="label">{groupName(line)}</p>

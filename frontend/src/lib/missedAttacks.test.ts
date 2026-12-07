@@ -42,6 +42,11 @@ describe('missedAttack', () => {
     expect(missedAttack(fen, move('Nf3', 'good', ['Qxh7#'], ['Nf3'], { best: 300, played: 250 }))).toBeNull();
   });
 
+  it('works on older analyses that kept only the best move', () => {
+    const old = { ...move('a5', 'mistake', ['f5']), top_lines: [], best_san: 'f5', eval_before: -20 };
+    expect(missedAttack(KID, old)?.tags).toContain('pawn storm');
+  });
+
   it('makes no claim when the line does not replay', () => {
     expect(missedAttack(KID, move('a5', 'mistake', ['Qh4']))).toBeNull();
   });

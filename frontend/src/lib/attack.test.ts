@@ -45,6 +45,14 @@ describe('attackFeatures', () => {
     expect(f.sacrifice).toBeGreaterThanOrEqual(200);
   });
 
+  it('does not call a plain trade next to the king an attack', () => {
+    // Black's bishop on g4 takes the knight on f3 in front of White's castled king: just a trade
+    const fen = 'r2q1rk1/ppp2ppp/2np1n2/2b1p3/2B1P1b1/2NP1N2/PPP2PPP/R1BQ1RK1 b - - 0 7';
+    const f = attackFeatures(fen, 'g4f3', ['d1f3']);
+    expect(f.nearKing).toBe(true);
+    expect(isAttackingMove(f)).toBe(false);
+  });
+
   it('flags a queen trade offer', () => {
     // queens facing each other on an open d-file; Qd5 offers the trade
     const fen = '3qk3/8/8/8/8/8/8/3QK3 w - - 0 1';

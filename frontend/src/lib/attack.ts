@@ -93,9 +93,12 @@ export function attackFeatures(fen: string, uci: string, replyPv?: string[] | nu
   };
 }
 
+/** A capture next to the king that also adds pressure there (not just a trade of a defender for an attacker). */
+const kingCapture = (f: AttackFeatures) => f.nearKing && !!f.captured && f.zoneGain >= 1;
+
 /** A move a Tal would call an attacking move: forcing, aimed at the king, or a sacrifice. */
 export function isAttackingMove(f: AttackFeatures) {
-  return f.mate || f.check || f.sacrifice > 0 || f.storm || f.zoneGain >= 2 || (f.nearKing && !!f.captured);
+  return f.mate || f.check || f.sacrifice > 0 || f.storm || f.zoneGain >= 2 || kingCapture(f);
 }
 
 /** Short words for what an attacking move does, for the bot's commentary. */
@@ -105,6 +108,6 @@ export function attackTags(f: AttackFeatures): string[] {
   if (f.sacrifice > 0) tags.push('sacrifice');
   if (f.check) tags.push('check');
   if (f.storm) tags.push('pawn storm');
-  if (f.zoneGain >= 2 || (f.nearKing && f.captured)) tags.push('king attack');
+  if (f.zoneGain >= 2 || kingCapture(f)) tags.push('king attack');
   return tags;
 }

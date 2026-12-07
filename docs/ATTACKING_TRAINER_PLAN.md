@@ -69,7 +69,9 @@ You asked for an all-in-one trainer, built around the **Dragon** and the **King'
 
 **Also built:** B (missed-attack flag in reviews, including forced mates let go by moves graded good).
 
-**Next:** D (find-the-attacking-move drills; positions from your own reviews first, classics once you supply PGNs), E (Maia trained on Tal / Kasparov).
+**Also built:** D (find-the-attacking-move drills: your own missed attacks, then Lichess attacking puzzles, with spaced repetition).
+
+**Next:** drills from classic attacking games (once you supply PGNs), E (Maia trained on Tal / Kasparov).
 
 | Piece | Needs | Effort |
 |---|---|---|

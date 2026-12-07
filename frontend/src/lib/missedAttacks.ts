@@ -37,8 +37,15 @@ function toUci(fen: string, sans: string[]): string[] {
   return out;
 }
 
+/** The engine's best line; older analyses only kept the best move and the position's eval. */
+function bestLine(move: MoveEval): TopLine | null {
+  if (move.top_lines?.[0]) return move.top_lines[0];
+  if (move.best_san && move.eval_before != null) return { san: move.best_san, moves: [move.best_san], eval: move.eval_before };
+  return null;
+}
+
 export function missedAttack(fenBefore: string, move: MoveEval): MissedAttack | null {
-  const best = move.top_lines?.[0];
+  const best = bestLine(move);
   if (!move.classification || !best?.moves.length || best.moves[0] === move.san) return null;
   if (!BAD.has(move.classification) && !(QUIET_OK.has(move.classification) && missedMate(fenBefore, move, best.eval))) return null;
   try {
