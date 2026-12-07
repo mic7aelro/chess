@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { ArrowRight, Download, FilePlus2, Loader2, RefreshCw, Save, Sparkles } from 'lucide-react';
+import { ArrowRight, Download, FilePlus2, Flame, Loader2, RefreshCw, Save, Sparkles } from 'lucide-react';
 import { selectDisplay, useReview } from '@/store/review';
 import { useLive } from '@/store/live';
 import { EngineLines, LineRow } from '@/components/EngineLines';
@@ -20,6 +20,7 @@ import { TablebaseCard } from '@/components/TablebaseCard';
 import { BAD, CLASSIFICATION_LABEL, START_FEN, buildPgn, formatEval, positionKey, whiteToMove } from '@/lib/chess';
 import type { AnalysisResult, Classification, MoveEval, TopLine } from '@/types';
 import { isHabit, useHabits, usePersonal, type MoveHabit } from '@/lib/personal';
+import { missedAttacks, type MissedAttack } from '@/lib/missedAttacks';
 import { cachedExplanation, explainKey, explainMove as askCoach, useCoachAvailable, type ExplainInput, type Explanation } from '@/lib/coach';
 
 export function ReviewPanel() {
@@ -46,6 +47,13 @@ export function ReviewPanel() {
     });
     return { side: personal.side, habit, slip };
   }, [habits, s.result, personal.side]);
+  const missed = useMemo(() => (analysed ? missedAttacks(s.result!) : null), [analysed, s.result]);
+  const missedCounts = useMemo(() => {
+    if (!missed || !s.result) return null;
+    const c = { w: 0, b: 0 };
+    missed.forEach((m, i) => { if (m) c[whiteToMove(i ? s.result!.moves[i - 1].fen : s.result!.starting_fen) ? 'w' : 'b']++; });
+    return c;
+  }, [missed, s.result]);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -77,10 +85,10 @@ export function ReviewPanel() {
         {analysed && !display.exploring && (
           <div className="max-md:-order-1">
             {s.cursor === 0
-              ? <ReviewSummary result={s.result!} onJump={jumpTo} habits={habitCounts} />
+              ? <ReviewSummary result={s.result!} onJump={jumpTo} habits={habitCounts} missedAttacks={missedCounts} onJumpMissed={(side) => jumpToMissed(missed, side)} />
               : display.move && <Verdict move={display.move} cursor={s.cursor} fenBefore={s.cursor > 1 ? s.result!.moves[s.cursor - 2].fen : s.result!.starting_fen}
                   habit={habits?.[s.cursor - 1] ?? null} isPlayer={!!personal.side && personal.for === s.result && whiteToMove(s.cursor > 1 ? s.result!.moves[s.cursor - 2].fen : s.result!.starting_fen) === (personal.side === 'w')}
-                  playerSide={personal.for === s.result ? personal.side : null} />}
+                  playerSide={personal.for === s.result ? personal.side : null} missed={missed?.[s.cursor - 1] ?? null} />}
           </div>
         )}
 
@@ -144,6 +152,18 @@ function jumpTo(cls: Classification, side: 'w' | 'b') {
   goTo(idx.find((c) => c > cursor) ?? idx[0]);
 }
 
+/** Next move (after the cursor, wrapping) where `side` missed an attack. */
+function jumpToMissed(missed: (MissedAttack | null)[] | null, side: 'w' | 'b') {
+  const { result, cursor, goTo } = useReview.getState();
+  if (!result || !missed) return;
+  const idx = missed.map((m, i) => ({ m, i })).filter(({ m, i }) => {
+    const before = i === 0 ? result.starting_fen : result.moves[i - 1].fen;
+    return m && whiteToMove(before) === (side === 'w');
+  }).map(({ i }) => i + 1);
+  if (!idx.length) return;
+  goTo(idx.find((c) => c > cursor) ?? idx[0]);
+}
+
 function LiveLines({ fen }: { fen: string }) {
   const live = useLive(useShallow((l) => ({ lines: l.lines, depth: l.depth, searching: l.searching, error: l.error, fen: l.fen })));
   const playSan = useReview((s) => s.playSan);
@@ -167,7 +187,7 @@ const PHRASE: Record<Classification, string> = {
 };
 
 /** The selected move: verdict, a plain-language explanation and the engine's lines around it. */
-function Verdict({ move, cursor, fenBefore, habit, isPlayer, playerSide }: { move: MoveEval; cursor: number; fenBefore: string; habit: MoveHabit | null; isPlayer: boolean; playerSide: 'w' | 'b' | null }) {
+function Verdict({ move, cursor, fenBefore, habit, isPlayer, playerSide, missed }: { move: MoveEval; cursor: number; fenBefore: string; habit: MoveHabit | null; isPlayer: boolean; playerSide: 'w' | 'b' | null; missed: MissedAttack | null }) {
   const cls = move.classification;
   const explanation = useMemo(() => explainMove({
     fenBefore, san: move.san, classification: cls,
@@ -215,6 +235,7 @@ function Verdict({ move, cursor, fenBefore, habit, isPlayer, playerSide }: { mov
             <span className="tnum shrink-0 font-mono text-[12px] text-fg-2">{formatEval(move.eval)}</span>
           </p>
           {explanation && <p className="mt-1 text-[12.5px] leading-relaxed text-fg-1">{explanation}</p>}
+          {missed && <MissedAttackNote missed={missed} onPlay={() => playLine(missed.best.moves)} />}
           {habit && BAD.has(cls) && <HabitNote habit={habit} />}
           {cls !== 'book' && (() => {
             const input: ExplainInput = {
@@ -236,6 +257,23 @@ function Verdict({ move, cursor, fenBefore, habit, isPlayer, playerSide }: { mov
         </div>
       )}
     </div>
+  );
+}
+
+/** The engine's move was an attack and this one wasn't (lib/missedAttacks.ts). */
+function MissedAttackNote({ missed, onPlay }: { missed: MissedAttack; onPlay: () => void }) {
+  return (
+    <p className="mt-2 flex items-start gap-2 text-[12.5px] leading-snug text-fg-1">
+      <span className="mt-px flex shrink-0 items-center gap-1 rounded-full bg-[var(--c-mistake)] px-2 py-0.5 text-[11px] font-bold text-[#1a0c03]">
+        <Flame size={11} /> Missed attack
+      </span>
+      <span>
+        <button type="button" onClick={onPlay} className="rounded font-mono font-semibold text-fg-0 underline decoration-dotted underline-offset-2 hover:bg-bg-3" title="Play the attacking line on the board">
+          {missed.best.moves[0]}
+        </button>{' '}
+        was the attacking move ({missed.tags.join(', ')}).
+      </span>
+    </p>
   );
 }
 

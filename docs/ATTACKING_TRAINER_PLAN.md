@@ -67,7 +67,9 @@ You asked for an all-in-one trainer, built around the **Dragon** and the **King'
 
 **Built (2026-12-06):** A (Tal / Kasparov style bots in Play), C (Dragon, King's Indian and sideline lines with plans, add-to-repertoire, sparring from each line), and `lib/attack.ts`, the shared attacking-move detector that B and D will reuse.
 
-**Next:** B (missed-attack flag in reviews), D (find-the-attacking-move drills; positions from your own reviews first, classics once you supply PGNs), E (Maia trained on Tal / Kasparov).
+**Also built:** B (missed-attack flag in reviews, including forced mates let go by moves graded good).
+
+**Next:** D (find-the-attacking-move drills; positions from your own reviews first, classics once you supply PGNs), E (Maia trained on Tal / Kasparov).
 
 | Piece | Needs | Effort |
 |---|---|---|
