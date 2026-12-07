@@ -454,5 +454,9 @@ export function suggest(r: CoachReport, { due = 0, max = 4 }: { due?: number; ma
     });
   }
 
-  return out.sort((a, b) => b.weight - a.weight).slice(0, max);
+  // A phase can be weak through many small losses that never make the list (only inaccuracies and worse,
+  // each game's costliest few): don't send you to an empty list.
+  return out
+    .filter((x) => x.action.kind !== 'mistakes' || r.mistakes.some((m) => matches(m, (x.action as { filter: MistakeFilter }).filter)))
+    .sort((a, b) => b.weight - a.weight).slice(0, max);
 }

@@ -129,8 +129,13 @@ describe('suggest', () => {
     expect(s.map((x) => x.id)).toEqual(['more-games', 'drills']);
   });
 
+  it('does not point at an empty list', () => {
+    expect(suggest(buildReport(many(6, { phaseAcc: { endgame: 62 } })))).toEqual([]);
+  });
+
   it('finds a clearly weaker phase', () => {
-    const s = suggest(buildReport(many(6, { phaseAcc: { endgame: 62 } })));
+    const slip = { i: 70, cls: 'mistake' as const, phase: 'endgame' as const } as CoachGame['mistakes'][number];
+    const s = suggest(buildReport(many(6, { phaseAcc: { endgame: 62 }, mistakes: [slip] })));
     expect(s[0].id).toBe('phase-endgame');
     expect(s[0].action).toEqual({ kind: 'mistakes', filter: { phase: 'endgame' } });
     expect(s[0].detail).toContain('62%');
@@ -151,6 +156,7 @@ describe('suggest', () => {
   it('flags blunders, missed attacks and habits', () => {
     const games = many(6, {
       counts: { inaccuracy: 0, mistake: 0, miss: 0, blunder: 1 }, missedAttacks: 1, habits: { habit: 2, slip: 1 },
+      mistakes: [{ i: 30, cls: 'blunder', phase: 'middlegame', attack: ['check'], habit: true } as CoachGame['mistakes'][number]],
     });
     const ids = suggest(buildReport(games), { max: 10 }).map((x) => x.id);
     expect(ids).toEqual(expect.arrayContaining(['blunders', 'attacks', 'habits']));
