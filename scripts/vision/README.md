@@ -42,7 +42,7 @@ Training takes about 7 minutes on an Apple-silicon GPU (MPS).
 
 To estimate how well an unseen piece set is read (chess.com's own sets aren't in the training data):
 1. Train with `gen.py … --exclude=alpha,pirouetti,fresca,riohacha`.
-2. Run `perset.py model.pt 16 alpha,pirouetti,fresca,riohacha`.
+2. Run `python scripts/vision/perset.py ml/data/vision/model.pt 16 ml/data/vision/pieces_png alpha,pirouetti,fresca,riohacha`.
 
 Last run, per square on synthetic boards:
 
@@ -60,3 +60,15 @@ Classic Staunton-style sets transfer almost perfectly. Stylised sets need the co
 The fixtures live in `frontend/src/lib/vision/__fixtures__`.
 - `fetch_fixtures.py` downloads the boards in `lichess_fixtures.tsv` from Lichess's board export.
 - `appshots.mjs` screenshots this app through Chrome DevTools. It needs `npm run dev -- --port 3217` and a headless Chrome on `--remote-debugging-port=9333`.
+
+The Lichess export only knows some board themes and draws its brown board for the rest (wood, grey,
+maple, marble, olive, newspaper and metal all came back brown). `lichess_fixtures.tsv` therefore asks
+for brown, and `fixtures.json` describes what was actually drawn.
+
+## Licences
+
+The piece sets belong to their authors, under the licences listed in Lichess's
+[COPYING.md](https://github.com/lichess-org/lila/blob/master/COPYING.md):
+- **Downloaded, not committed.** The sets are fetched for training only.
+- **The model.** It stores learned weights, not images.
+- **The fixtures.** The committed PNGs are Lichess renderings of a few of these sets, kept for testing.

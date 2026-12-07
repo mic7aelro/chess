@@ -25,21 +25,21 @@
   "fen": "r2q1rk1/pp2bppp/2n1bn2/3p4/3P4/2NBBN2/PP3PPP/R2Q1RK1",
   "blackAtBottom": false,
   "source": "Lichess board export",
-  "style": "wood board, pirouetti pieces"
+  "style": "brown board, pirouetti pieces"
  },
  {
   "file": "lichess-rook-ending.png",
   "fen": "8/5pk1/6p1/3R4/1r5P/6P1/5PK1/8",
   "blackAtBottom": true,
   "source": "Lichess board export",
-  "style": "grey board, chessnut pieces, last-move highlight"
+  "style": "brown board, chessnut pieces, last-move highlight"
  },
  {
   "file": "lichess-lucena.png",
   "fen": "8/8/4k3/8/2K5/8/3R4/7r",
   "blackAtBottom": false,
   "source": "Lichess board export",
-  "style": "maple board, companion pieces, last-move highlight"
+  "style": "brown board, companion pieces, last-move highlight"
  },
  {
   "file": "lichess-chigorin.png",
@@ -53,35 +53,35 @@
   "fen": "6k1/5ppp/8/8/8/8/q4PPP/3Q2K1",
   "blackAtBottom": true,
   "source": "Lichess board export",
-  "style": "marble board, leipzig pieces, last-move highlight"
+  "style": "brown board, leipzig pieces, last-move highlight"
  },
  {
   "file": "lichess-kid.png",
   "fen": "r1bq1rk1/ppp1npbp/3p1np1/3Pp3/2P1P3/2N2N2/PP2BPPP/R1BQ1RK1",
   "blackAtBottom": false,
   "source": "Lichess board export",
-  "style": "olive board, fresca pieces, last-move highlight"
+  "style": "brown board, fresca pieces, last-move highlight"
  },
  {
   "file": "lichess-promotion.png",
   "fen": "4k3/1P6/8/8/8/8/6p1/4K3",
   "blackAtBottom": false,
   "source": "Lichess board export",
-  "style": "canvas board, staunty pieces"
+  "style": "canvas (blue-grey) board, staunty pieces"
  },
  {
   "file": "lichess-start.png",
   "fen": "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR",
   "blackAtBottom": false,
   "source": "Lichess board export",
-  "style": "newspaper board, cburnett pieces"
+  "style": "brown board, cburnett pieces"
  },
  {
   "file": "lichess-french.png",
   "fen": "rnbqkbnr/ppp2ppp/4p3/3pP3/3P4/8/PPP2PPP/RNBQKBNR",
   "blackAtBottom": true,
   "source": "Lichess board export",
-  "style": "metal board, riohacha pieces, last-move highlight"
+  "style": "brown board, riohacha pieces, last-move highlight"
  },
  {
   "file": "lichess-smothered.png",
