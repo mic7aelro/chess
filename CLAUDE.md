@@ -130,6 +130,7 @@ chess/
 - `REVIEW_DEPTH = 18`, MultiPV 2, `ucinewgame` per position (deterministic), same pipeline as `analyse_game`
 - Classification lives in `lib/analysis/classify.ts`; change it together with `backend/services/classify.py` and both test suites (`npm test`, `python -m unittest discover -s tests`)
 - Engine choice persisted in `store/engine.ts` (`engine-settings` in localStorage), picked from the engine-lines header
+- Play's strength levels: `lib/engine/strength.ts` (`PLAY_STRENGTH`, mirrored by `_SKILL_CONFIG` in `backend/services/engine.py`): Skill Level + think time, no UCI_Elo (UCI_Elo 1500 lost to Skill 3); each level beats the one below ~90% in engine matches
 
 ### Server engine (`services/engine.py`, fallback)
 - `ANALYSIS_DEPTH = 18` — batch review depth; every position searched in parallel on `ENGINE_WORKERS` single-thread engines, hash cleared per position (deterministic)
