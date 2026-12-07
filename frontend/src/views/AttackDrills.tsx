@@ -17,6 +17,7 @@ import { engineFlavor } from '@/store/engine';
 import { START_FEN } from '@/lib/chess';
 import { useReview } from '@/store/review';
 import { usePuzzleSolver } from '@/lib/puzzleSolver';
+import { BUSY_MESSAGE, LichessBusy } from '@/lib/lichessPuzzles';
 
 const COLOR_KEY = 'attack-drills-color';
 const LEVEL_KEY = 'attack-drills-level';
@@ -72,7 +73,7 @@ export function AttackDrills({ switcher }: { switcher: React.ReactNode }) {
     } catch (e) {
       if (controller.signal.aborted) return;
       setLoading(false);
-      toast(e instanceof Error && e.message.includes('Lichess') ? 'Couldn’t get a puzzle from Lichess' : 'Couldn’t load the next drill', 'error');
+      toast(e instanceof LichessBusy ? BUSY_MESSAGE : e instanceof Error && e.message.includes('Lichess') ? 'Couldn’t get a puzzle from Lichess' : 'Couldn’t load the next drill', 'error');
     }
   }
 

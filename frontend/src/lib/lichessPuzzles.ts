@@ -22,18 +22,44 @@ export interface LichessPuzzle {
 }
 
 const API = 'https://lichess.org/api';
+const BLOCK_KEY = 'lichess-blocked-until';
 let queue: Promise<unknown> = Promise.resolve();
 let blockedUntil = 0;
 
-/** A GET to the Lichess API, after any request already on its way. */
+/** Lichess answered 429: it asks for no request before `until` (at least a minute). */
+export class LichessBusy extends Error {
+  constructor(readonly until: number) {
+    super('Lichess is limiting puzzle requests');
+    this.name = 'LichessBusy';
+  }
+}
+
+export const BUSY_MESSAGE = 'Lichess is limiting puzzle requests from this network. Try again in a minute.';
+
+/** When Lichess will take requests again (0 = now). Kept in localStorage so a reload doesn't ask again too soon. */
+export function lichessBusyUntil(now = Date.now()): number {
+  if (!blockedUntil) {
+    try { blockedUntil = Number(localStorage.getItem(BLOCK_KEY)) || 0; } catch { /* no storage: memory only */ }
+  }
+  return blockedUntil > now ? blockedUntil : 0;
+}
+
+function block(retryAfter: string | null) {
+  const secs = Math.max(60, Number(retryAfter) || 0);
+  blockedUntil = Date.now() + secs * 1000;
+  try { localStorage.setItem(BLOCK_KEY, String(blockedUntil)); } catch { /* private mode */ }
+}
+
+/** A GET to the Lichess API, after any request already on its way. Throws LichessBusy while Lichess asks us to wait. */
 export function lichessGet<T>(path: string, signal?: AbortSignal): Promise<T> {
   const run = async () => {
     signal?.throwIfAborted();
-    if (Date.now() < blockedUntil) throw new Error('Lichess asked us to wait a minute');
+    const busy = lichessBusyUntil();
+    if (busy) throw new LichessBusy(busy);
     const res = await fetch(`${API}${path}`, { signal, headers: { Accept: 'application/json' } });
     if (res.status === 429) {
-      blockedUntil = Date.now() + 60_000;
-      throw new Error('Lichess asked us to wait a minute');
+      block(res.headers.get('Retry-After'));
+      throw new LichessBusy(blockedUntil);
     }
     if (!res.ok) throw new Error(`Lichess puzzles: ${res.status}`);
     return (await res.json()) as T;
@@ -125,7 +151,9 @@ export function themeLabel(theme: string): string {
   return n[0].toUpperCase() + n.slice(1);
 }
 
-/** Practice puzzles for one theme and difficulty, fetched 20 at a time, never the same one twice in a visit. */
+const PRACTICE_BATCH = 12;
+
+/** Practice puzzles for one theme and difficulty, fetched 12 at a time, never the same one twice in a visit. */
 export class PuzzleQueue {
   private ready: Drill[] = [];
   private seen = new Set<string>();
@@ -134,7 +162,7 @@ export class PuzzleQueue {
   constructor(readonly theme: string, readonly difficulty: Difficulty, private fetcher: Fetcher = fetchBatch) {}
 
   private async refill(signal?: AbortSignal) {
-    const got = await this.fetcher(this.theme, this.difficulty, 20, signal);
+    const got = await this.fetcher(this.theme, this.difficulty, PRACTICE_BATCH, signal);
     const fresh = got.filter((d) => !this.seen.has(d.id));
     if (!fresh.length) throw new Error('Lichess sent no new puzzles');
     for (const d of fresh) this.seen.add(d.id);
@@ -159,8 +187,10 @@ export class PuzzleQueue {
 // ---------- the ladder ----------
 
 export const LADDER_BANDS: Difficulty[] = ['easiest', 'easier', 'normal', 'harder', 'hardest'];
-/** Puzzles from each band below the top one: 4 × 8 = 32 rungs from ≈ 900 to ≈ 1830. */
+/** Puzzles from each band below the top one: 4 × 8 = 32 rungs from ≈ 650 to ≈ 1830. */
 export const PER_BAND = 8;
+/** Puzzles asked for per request: enough to spread 8 over the band, without asking Lichess for many we never show. */
+export const LADDER_BATCH = 20;
 export const LADDER_LIVES = 3;
 
 /** `n` puzzles spread evenly over the batch's ratings, easiest first. */
@@ -185,7 +215,7 @@ export class Ladder {
   private async refill(signal?: AbortSignal) {
     for (let tries = 0; tries < 3; tries++) {
       const top = this.band >= LADDER_BANDS.length - 1;
-      const got = await this.fetcher('mix', LADDER_BANDS[Math.min(this.band, LADDER_BANDS.length - 1)], 50, signal);
+      const got = await this.fetcher('mix', LADDER_BANDS[Math.min(this.band, LADDER_BANDS.length - 1)], LADDER_BATCH, signal);
       const fresh = got.filter((d) => !this.seen.has(d.id));
       let take: Drill[];
       if (!top) take = rampSlice(fresh, PER_BAND);

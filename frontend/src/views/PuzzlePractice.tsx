@@ -6,7 +6,7 @@ import { BoardArea } from '@/components/BoardArea';
 import { PanelHeader } from '@/components/PanelHeader';
 import { Workspace } from '@/components/Workspace';
 import { useToast } from '@/components/Toast';
-import { DIFFICULTIES, PuzzleQueue, THEME_GROUPS, themeLabel, type Difficulty } from '@/lib/lichessPuzzles';
+import { BUSY_MESSAGE, DIFFICULTIES, LichessBusy, PuzzleQueue, THEME_GROUPS, themeLabel, type Difficulty } from '@/lib/lichessPuzzles';
 import { usePuzzleSolver } from '@/lib/puzzleSolver';
 import { START_FEN } from '@/lib/chess';
 
@@ -57,7 +57,7 @@ export function PuzzlePractice({ switcher }: { switcher: React.ReactNode }) {
       begin(d);
     } catch (e) {
       if (controller.signal.aborted) return;
-      toast(e instanceof Error && e.message.includes('wait') ? 'Lichess asked us to slow down. Try again in a minute.' : 'Couldn’t get a puzzle from Lichess', 'error');
+      toast(e instanceof LichessBusy ? BUSY_MESSAGE : 'Couldn’t get a puzzle from Lichess', 'error');
     } finally {
       if (!controller.signal.aborted) setLoading(false);
     }

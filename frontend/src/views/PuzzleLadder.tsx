@@ -7,7 +7,7 @@ import { PanelHeader } from '@/components/PanelHeader';
 import { Workspace } from '@/components/Workspace';
 import { useToast } from '@/components/Toast';
 import { addDrills, loadDeck, saveDeck, type Drill } from '@/lib/drills';
-import { LADDER_LIVES, Ladder, addRun, loadRuns, saveRuns, type LadderRun } from '@/lib/lichessPuzzles';
+import { BUSY_MESSAGE, LADDER_LIVES, Ladder, LichessBusy, addRun, lichessBusyUntil, loadRuns, saveRuns, type LadderRun } from '@/lib/lichessPuzzles';
 import { usePuzzleSolver } from '@/lib/puzzleSolver';
 import { START_FEN } from '@/lib/chess';
 
@@ -33,14 +33,31 @@ export function PuzzleLadder({ switcher }: { switcher: React.ReactNode }) {
   const [rung, setRung] = useState(0);            // puzzles started this run
   const [runs, setRuns] = useState<LadderRun[]>([]);
   const [over, setOver] = useState<Over | null>(null);
+  const [waitUntil, setWaitUntil] = useState(0);  // Lichess asked us to wait (429) until then
+  const [now, setNow] = useState(0);
   const ladder = useRef<Ladder | null>(null);
   const abort = useRef<AbortController | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tally = useRef({ score, top, misses });   // for callbacks that fire after a timeout
   useEffect(() => { tally.current = { score, top, misses }; }, [score, top, misses]);
 
-  useEffect(() => { setRuns(loadRuns()); }, []);   // localStorage: after mount (the page is prerendered)
+  // localStorage: after mount (the page is prerendered).
+  useEffect(() => {
+    setRuns(loadRuns());
+    setWaitUntil(lichessBusyUntil());
+  }, []);
   useEffect(() => () => { abort.current?.abort(); if (timer.current) clearTimeout(timer.current); }, []);
+  // Count down while Lichess asks us to wait.
+  useEffect(() => {
+    if (!waitUntil) return;
+    const id = setInterval(() => {
+      const t = Date.now();
+      setNow(t);
+      if (t >= waitUntil) setWaitUntil(0);
+    }, 1000);
+    return () => clearInterval(id);
+  }, [waitUntil]);
+  const waitSecs = waitUntil ? Math.max(1, Math.ceil((waitUntil - (now || Date.now())) / 1000)) : 0;
 
   const solver = usePuzzleSolver({
     onWrong: phase === 'replay' ? 'retry' : 'fail',
@@ -67,12 +84,22 @@ export function PuzzleLadder({ switcher }: { switcher: React.ReactNode }) {
     try {
       const d = await l.next(signal);
       if (signal?.aborted) return;
+      setWaitUntil(0);
       setRung((r) => r + 1);
       begin(d);
-    } catch {
+    } catch (e) {
       if (signal?.aborted) return;
       const t = tally.current;
-      if (!t.score && !t.misses.length) {
+      const started = t.score > 0 || t.misses.length > 0;
+      if (e instanceof LichessBusy) {
+        setWaitUntil(e.until);
+        setNow(Date.now());
+        if (!started) { setPhase('ready'); toast(BUSY_MESSAGE, 'error'); return; }
+        // Mid-run: wait as Lichess asks, then carry on. The run isn't lost.
+        timer.current = setTimeout(advance, Math.max(1000, e.until - Date.now() + 500));
+        return;
+      }
+      if (!started) {
         // Nothing played yet: back to the start, nothing to save.
         setPhase('ready');
         toast('Couldn’t get puzzles from Lichess', 'error');
@@ -195,9 +222,12 @@ export function PuzzleLadder({ switcher }: { switcher: React.ReactNode }) {
             <section className="card flex flex-col gap-2.5 p-3">
               <h2 className="text-[15px] font-semibold text-fg-0">Climb as far as you can</h2>
               <p className="text-[13px] leading-relaxed text-fg-1">
-                Lichess puzzles, one after another, each a little harder: from about 900 up past 2000. One wrong move and the puzzle is missed. Three misses end the run. Puzzles you miss come back later in Attack drills.
+                Lichess puzzles, one after another, each a little harder: from about 700 up past 2000. One wrong move and the puzzle is missed. Three misses end the run. Puzzles you miss come back later in Attack drills.
               </p>
-              <button type="button" className="btn btn-primary btn-lg w-full" onClick={start}><Play size={15} /> Start a run</button>
+              <button type="button" className="btn btn-primary btn-lg w-full" onClick={start} disabled={waitUntil > 0}><Play size={15} /> Start a run</button>
+              {waitUntil > 0 && (
+                <p className="text-[12.5px] leading-relaxed text-fg-2">Lichess is limiting puzzle requests from this network. You can start in {waitSecs} s.</p>
+              )}
             </section>
             {leaderboard}
           </>
@@ -228,6 +258,9 @@ export function PuzzleLadder({ switcher }: { switcher: React.ReactNode }) {
               {feedbackLine}
               {done && drill && drill.tags.length > 0 && (
                 <p className="flex items-center gap-1.5 text-[12.5px] text-fg-1"><Lightbulb size={13} className="shrink-0 text-fg-2" /> {drill.tags.join(', ')}</p>
+              )}
+              {waitUntil > 0 && (
+                <p className="flex items-center gap-2 text-[12.5px] text-fg-2"><Loader2 size={12} className="animate-spin" /> Lichess asked us to wait. Next puzzle in {waitSecs} s; your run carries on.</p>
               )}
               {loading && drill && done && <p className="flex items-center gap-2 text-[12px] text-fg-3"><Loader2 size={12} className="animate-spin" /> Next puzzle…</p>}
               <button type="button" className="btn btn-ghost btn-sm self-start" onClick={finishNow}><Flag size={13} /> End run</button>
