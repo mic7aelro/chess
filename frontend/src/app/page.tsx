@@ -16,6 +16,8 @@ import { useReview, type View } from '@/store/review';
 import { usePlay } from '@/store/play';
 import { useEngineSettings } from '@/store/engine';
 import { useOnline } from '@/lib/online';
+import { useChessComAutoOpen } from '@/lib/autoOpen';
+import { useAutoSaveOwnGames } from '@/lib/saveGames';
 import { WifiOff } from 'lucide-react';
 import type { SavedReview } from '@/lib/library';
 
@@ -43,7 +45,10 @@ export default function Page() {
 function App() {
   const view = useReview((s) => s.view);
   const setView = useReview((s) => s.setView);
+  const { toast } = useToast();
   useKeyboard(view);
+  useChessComAutoOpen(toast);
+  useAutoSaveOwnGames(toast);
   useEffect(() => {
     // Engine choice first, then any review the phone interrupted (iOS reloads tabs it froze in the background).
     Promise.resolve(useEngineSettings.persist.rehydrate()).finally(() => useReview.getState().resumeReview());

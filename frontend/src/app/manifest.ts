@@ -1,5 +1,8 @@
 import type { MetadataRoute } from 'next';
 
+// Built once (also lets the desktop app's static export include it).
+export const dynamic = 'force-static';
+
 export default function manifest(): MetadataRoute.Manifest {
   return {
     name: 'mic7aelr/chess — game review',

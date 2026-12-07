@@ -14,6 +14,8 @@ import {
   type SavedReview,
 } from '@/lib/library';
 import { Dialog } from './Dialog';
+import { LibraryActions } from './LibraryActions';
+import { isDesktop } from '@/lib/desktop';
 import { networkError } from '@/lib/online';
 
 interface Props {
@@ -45,7 +47,9 @@ export function LibraryPanel({ onOpen, onRerun, refreshKey, activeId }: Props) {
       setReviews(r);
       setError(null);
     } catch (e) {
-      setError(networkError(e, 'The library is stored online, so it', 'Could not load the library'));
+      setError(isDesktop()
+        ? (e instanceof Error ? e.message : 'Could not open the library on this computer')
+        : networkError(e, 'The library is stored online, so it', 'Could not load the library'));
     } finally {
       setLoading(false);
     }
@@ -113,6 +117,7 @@ export function LibraryPanel({ onOpen, onRerun, refreshKey, activeId }: Props) {
         <button type="button" className="icon-btn !h-8 !w-8" onClick={() => setNewFolder('')} title="New folder" aria-label="New folder">
           <FolderPlus size={16} />
         </button>
+        <LibraryActions onChanged={refresh} />
       </div>
 
       {newFolder !== null && (

@@ -3,6 +3,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ExternalLink, Loader2, RefreshCw, Sparkles } from 'lucide-react';
 import { PanelHeader } from '@/components/PanelHeader';
+import { CHESSCOM_USER_KEY, chessComSource, setAutoOpen, useAutoOpenEnabled } from '@/lib/autoOpen';
+import { setAutoSave, useAutoSaveEnabled } from '@/lib/saveGames';
+import type { GameSource } from '@/types';
 import { useToast } from '@/components/Toast';
 import { useReview } from '@/store/review';
 import {
@@ -23,7 +26,7 @@ import { networkError, useOnline } from '@/lib/online';
 
 type Tab = 'wc' | 'chesscom';
 const TAB_KEY = 'games-tab';
-const USER_KEY = 'chesscom-username';
+const USER_KEY = CHESSCOM_USER_KEY;
 
 export function GamesPanel() {
   const [tab, setTab] = useState<Tab>(() =>
@@ -53,7 +56,7 @@ export function GamesPanel() {
 /** Review with Stockfish, or open for stepping through. Reports PGN problems as a toast. */
 function useOpenGame() {
   const { toast } = useToast();
-  return useCallback((pgn: string, opts: { review: boolean; flipped?: boolean }) => {
+  return useCallback((pgn: string, opts: { review: boolean; flipped?: boolean; source?: GameSource }) => {
     const err = useReview.getState().openPgn(pgn, opts);
     if (err) toast(err, 'error');
   }, [toast]);
@@ -343,6 +346,9 @@ function ChessCom() {
 
       {error && <ErrorNote message={error} />}
 
+      {player && <AutoOpenSwitch />}
+      {player && <AutoSaveSwitch />}
+
       {player && months.length === 0 && !loading && (
         <p className="px-3 py-6 text-center text-[13px] text-fg-3">No games on chess.com yet.</p>
       )}
@@ -393,6 +399,34 @@ function ChessCom() {
   );
 }
 
+/** On by default: a game you finish on chess.com opens here and starts its review (see lib/autoOpen). */
+function AutoOpenSwitch() {
+  const on = useAutoOpenEnabled();
+  return (
+    <label className="flex cursor-pointer items-start gap-2.5 rounded-[var(--r-sm)] px-1 py-0.5 text-[12.5px] text-fg-1">
+      <input type="checkbox" className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--fg-0)]" checked={on} onChange={(e) => setAutoOpen(e.target.checked)} />
+      <span>
+        Open my new games automatically
+        <span className="block text-[11.5px] text-fg-3">When you finish a game on chess.com, it opens here and the review starts — just switch back to this tab or app.</span>
+      </span>
+    </label>
+  );
+}
+
+/** On by default: your games go to the library (Chess.com folder) once reviewed (see lib/saveGames). */
+function AutoSaveSwitch() {
+  const on = useAutoSaveEnabled();
+  return (
+    <label className="flex cursor-pointer items-start gap-2.5 rounded-[var(--r-sm)] px-1 py-0.5 text-[12.5px] text-fg-1">
+      <input type="checkbox" className="mt-0.5 h-4 w-4 shrink-0 accent-[var(--fg-0)]" checked={on} onChange={(e) => setAutoSave(e.target.checked)} />
+      <span>
+        Save my reviewed games to the library
+        <span className="block text-[11.5px] text-fg-3">Each of your games is kept once, in the Chess.com folder. Other players’ games have an Add to library button.</span>
+      </span>
+    </label>
+  );
+}
+
 const OUTCOME_STYLE = {
   win: { text: 'W', cls: 'bg-[rgb(127_194_94/0.16)] text-pos' },
   draw: { text: 'D', cls: 'bg-bg-4 text-fg-1' },
@@ -400,7 +434,7 @@ const OUTCOME_STYLE = {
 } as const;
 
 function ChessComRow({ game: g, player, onOpen }: {
-  game: ChessComGame; player: string; onOpen: (pgn: string, o: { review: boolean; flipped?: boolean }) => void;
+  game: ChessComGame; player: string; onOpen: (pgn: string, o: { review: boolean; flipped?: boolean; source?: GameSource }) => void;
 }) {
   const asWhite = g.white.username.toLowerCase() === player;
   const me = asWhite ? g.white : g.black;
@@ -412,7 +446,7 @@ function ChessComRow({ game: g, player, onOpen }: {
       <button
         type="button"
         className="flex min-w-0 flex-1 items-center gap-3 text-left"
-        onClick={() => onOpen(g.pgn, { review: true, flipped })}
+        onClick={() => onOpen(g.pgn, { review: true, flipped, source: chessComSource(g) })}
         title="Review with Stockfish"
       >
         <span className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--r-xs)] text-[12px] font-bold ${outcome.cls}`}>
@@ -436,7 +470,7 @@ function ChessComRow({ game: g, player, onOpen }: {
       <button
         type="button"
         className="btn btn-ghost btn-sm shrink-0 opacity-0 group-hover/row:opacity-100 focus-visible:opacity-100 max-md:opacity-100"
-        onClick={() => onOpen(g.pgn, { review: false, flipped })}
+        onClick={() => onOpen(g.pgn, { review: false, flipped, source: chessComSource(g) })}
         title="Step through the moves without a review"
       >
         Open

@@ -11,7 +11,7 @@
  *    the phone is away; on return, whichever of the two finishes first wins;
  *  - restarts the engine workers if they don't answer after coming back.
  */
-import type { AnalysisResult } from '@/types';
+import type { AnalysisResult, GameSource } from '@/types';
 import { cancelServerJob, getServerJob, startServerJob } from '@/lib/api';
 import type { EngineFlavor, SearchResult } from './uci';
 
@@ -29,6 +29,8 @@ export interface PendingReview {
   depth: number;
   reviewId: string | null;
   flipped: boolean;
+  /** Where the game came from, so a resumed review still saves it (absent on older records). */
+  source?: GameSource | null;
   /** Id of the server job this review hands off to (chosen here, so a beacon needs no reply). */
   jobId: string;
   /** The server was asked to analyse this game (the page went out of sight). */
@@ -71,11 +73,12 @@ export function readPending(): PendingReview | null {
 }
 
 /** The saved state for reviewing `pgn`: the interrupted one when it is this game, else a fresh one. */
-export function openPending(pgn: string, opts: { flavor: EngineFlavor; depth: number; reviewId: string | null; flipped: boolean }): PendingReview {
+export function openPending(pgn: string, opts: { flavor: EngineFlavor; depth: number; reviewId: string | null; flipped: boolean; source: GameSource | null }): PendingReview {
   const prev = readPending();
   if (prev && prev.pgn === pgn && prev.flavor === opts.flavor && prev.depth === opts.depth) {
     prev.reviewId = opts.reviewId ?? prev.reviewId;
     prev.flipped = opts.flipped;
+    prev.source = opts.source ?? prev.source;
     save();
     return prev;
   }
