@@ -15,8 +15,10 @@ import { LEVELS, usePlay } from '@/store/play';
 import { useReview } from '@/store/review';
 import type { RepertoireMove } from '@/types';
 import { AttackDrills } from './AttackDrills';
+import { CoachView } from './CoachView';
 
 const MODE_KEY = 'train-mode';
+type Mode = 'lines' | 'drills' | 'coach';
 
 function stepsOf(line: TrainerLine): LineStep[] {
   const board = new Chess();
@@ -55,9 +57,12 @@ function moveLabel(steps: LineStep[], i: number) {
 
 export function TrainView() {
   const { toast } = useToast();
-  const [mode, setMode] = useState<'lines' | 'drills'>('lines');
-  useEffect(() => { if (localStorage.getItem(MODE_KEY) === 'drills') setMode('drills'); }, []);
-  function switchMode(m: 'lines' | 'drills') { setMode(m); localStorage.setItem(MODE_KEY, m); }
+  const [mode, setMode] = useState<Mode>('lines');
+  useEffect(() => {
+    const m = localStorage.getItem(MODE_KEY);
+    if (m === 'drills' || m === 'coach') setMode(m);
+  }, []);
+  function switchMode(m: Mode) { setMode(m); localStorage.setItem(MODE_KEY, m); }
   const [lineId, setLineId] = useState(LINES[0].id);
   const line = LINES.find((l) => l.id === lineId) ?? LINES[0];
   const steps = useMemo(() => stepsOf(line), [line]);
@@ -147,9 +152,11 @@ export function TrainView() {
     <div className="segmented">
       <button type="button" aria-pressed={mode === 'lines'} onClick={() => switchMode('lines')}>Openings</button>
       <button type="button" aria-pressed={mode === 'drills'} onClick={() => switchMode('drills')}>Attack drills</button>
+      <button type="button" aria-pressed={mode === 'coach'} onClick={() => switchMode('coach')}>Coach</button>
     </div>
   );
   if (mode === 'drills') return <AttackDrills switcher={switcher} />;
+  if (mode === 'coach') return <CoachView switcher={switcher} onDrills={() => switchMode('drills')} onLine={(id) => { switchMode('lines'); pick(id); }} />;
 
   const board = (
     <BoardArea
