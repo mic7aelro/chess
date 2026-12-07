@@ -73,7 +73,8 @@ export function TrainView() {
     if (!l) return;
     setLineId(id);
     setPly(l.moves.length);
-    scroller.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    scroller.current?.scrollTo({ top: 0, behavior: 'smooth' });              // desktop: the panel scrolls
+    scroller.current?.closest('main')?.scrollTo({ top: 0, behavior: 'smooth' }); // phone: the page does, board first
   }, []);
 
   const fen = ply ? steps[ply - 1].fen : START_FEN;

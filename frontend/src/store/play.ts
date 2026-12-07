@@ -84,7 +84,11 @@ export const usePlay = create<PlayState>((set, get) => {
             .catch((e) => { if (controller.signal.aborted) throw e; return fallback(); })
           : await styleMove(fen, STYLE_BOTS[opponent], level, engineFlavor(), controller.signal)
             .then((r) => { tags = r.tags; return r; })
-            .catch((e) => { if (controller.signal.aborted) throw e; return fallback(); });
+            .catch((e) => {
+              if (controller.signal.aborted) throw e;
+              console.warn('Style bot failed, falling back to server Stockfish', e);
+              return fallback();
+            });
       if (controller.signal.aborted || !data.from_sq || !data.to_sq) return;
       await new Promise((r) => setTimeout(r, 250)); // let the player's move land first
       if (controller.signal.aborted) return;
