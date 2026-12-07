@@ -61,7 +61,7 @@ export_library(format: "pgn" | "json") → native save dialog (tauri-plugin-dial
 import_library(path) · import_from_server(api_url)
 ```
 
-`repertoire_import_candidates` replaces the server's `/repertoire/import`, which scans saved games. Its logic moves to TypeScript (chess.js), so the website and the desktop app share it.
+`repertoire_import_candidates` replaces the server's `/repertoire/import`, which scans saved games. Its logic moves to TypeScript (chess.js), so the website and the desktop app share it. (That button is broken today anyway: the frontend sends GET and the route only accepts POST, so it gets a 405.)
 
 ### 3. One storage interface in `lib/library.ts`
 
