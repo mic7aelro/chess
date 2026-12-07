@@ -61,7 +61,6 @@ export function PuzzleLadder({ switcher }: { switcher: React.ReactNode }) {
 
   const solver = usePuzzleSolver({
     onWrong: phase === 'replay' ? 'retry' : 'fail',
-    replyDelay: phase === 'replay' ? 450 : 300,
     onDone: (d, solved) => {
       if (phase !== 'running') return;
       if (solved) {

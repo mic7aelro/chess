@@ -37,7 +37,10 @@ interface Options {
   replyDelay?: number;
 }
 
-export function usePuzzleSolver({ onWrong, alsoWorks, onDone, replyDelay = 450 }: Options) {
+/** How long the opponent's reply takes: long enough to premove your next move. */
+export const REPLY_DELAY = 600;
+
+export function usePuzzleSolver({ onWrong, alsoWorks, onDone, replyDelay = REPLY_DELAY }: Options) {
   const [drill, setDrill] = useState<Drill | null>(null);
   const [path, setPath] = useState<Step[]>([]);
   const [idx, setIdx] = useState(0);                 // next solution move to find
@@ -50,12 +53,16 @@ export function usePuzzleSolver({ onWrong, alsoWorks, onDone, replyDelay = 450 }
   const abort = useRef<AbortController | null>(null);
   const missed = useRef(false);                       // missedOnce, for the reply timer
   const queued = useRef<SquarePair | null>(null);     // premove, for the reply timer
+  const replyPending = useRef(false);                 // replying, without waiting for a render
   const done = useRef(onDone);
   useEffect(() => { done.current = onDone; });
   useEffect(() => () => { if (timer.current) clearTimeout(timer.current); abort.current?.abort(); }, []);
 
   const fen = path.length ? path[path.length - 1].fen : drill?.fen ?? '';
   const last: SquarePair | null = path[path.length - 1] ?? drill?.lastMove ?? null;
+  // The position as last rendered, for a premove that arrives late (see queuePremove).
+  const live = useRef({ drill, fen, idx, status });
+  useEffect(() => { live.current = { drill, fen, idx, status }; });
 
   const setQueued = useCallback((p: SquarePair | null) => { queued.current = p; setPremove(p); }, []);
   const markMissed = () => { missed.current = true; setMissedOnce(true); };
@@ -63,6 +70,7 @@ export function usePuzzleSolver({ onWrong, alsoWorks, onDone, replyDelay = 450 }
   const stop = useCallback(() => {
     if (timer.current) clearTimeout(timer.current);
     abort.current?.abort();
+    replyPending.current = false;
     setReplying(false);
     setQueued(null);
   }, [setQueued]);
@@ -115,8 +123,10 @@ export function usePuzzleSolver({ onWrong, alsoWorks, onDone, replyDelay = 450 }
     // The opponent's reply from the puzzle, then your next move (or the premove you queued meanwhile).
     setFeedback({ ok: true, text: note ?? 'Good. Keep going.' });
     setStatus('checking');
+    replyPending.current = true;
     setReplying(true);
     timer.current = setTimeout(() => {
+      replyPending.current = false;
       setReplying(false);
       const reply = playUci(step.fen, d.solution[at + 1]);
       if (reply) setPath((p) => [...p, reply]);
@@ -173,10 +183,16 @@ export function usePuzzleSolver({ onWrong, alsoWorks, onDone, replyDelay = 450 }
     return attempt(drill, fen, idx, from, to);
   }
 
-  /** Queue a move to play as soon as the opponent's reply lands (null: cancel). */
+  /**
+   * Queue a move to play as soon as the opponent's reply lands (null: cancel). A drag that began
+   * before the reply and ends after it still arrives here (the board keeps the handler it started
+   * with): then the reply is already on the board, so the move is played at once.
+   */
   function queuePremove(p: SquarePair | null) {
-    if (p && !replying) return;
-    setQueued(p);
+    if (!p) { setQueued(null); return; }
+    if (replyPending.current) { setQueued(p); return; }
+    const l = live.current;
+    if (l.drill && l.status === 'solving') attempt(l.drill, l.fen, l.idx, p.from, p.to);
   }
 
   /** Give up: play out the solution. */

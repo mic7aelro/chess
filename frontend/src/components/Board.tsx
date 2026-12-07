@@ -66,6 +66,17 @@ function BoardImpl({
   // Premove mode: the other side is to move and you may queue yours.
   const premoving = !!premove && !!chess && chess.turn() !== premove.side;
 
+  // A queued premove is shown played: the piece already stands on its target square.
+  const queued = premoving ? premove!.queued : null;
+  const shown = useMemo(() => {
+    if (!queued || !chess) return fen;
+    const piece = chess.get(queued.from as Square);
+    if (!piece) return fen;
+    const c = new Chess(fen);
+    c.remove(queued.from as Square);
+    return c.put(piece, queued.to as Square) ? c.fen() : fen;
+  }, [fen, chess, queued]);
+
   const targets = useMemo(() => {
     if (!selected || !chess || premoving) return [];
     return chess.moves({ square: selected as Square, verbose: true }).map((m) => ({ sq: m.to, capture: !!m.captured }));
@@ -95,16 +106,18 @@ function BoardImpl({
         cursor: 'pointer',
       };
     }
-    const queued = premove?.queued;
-    if (queued) for (const sq of [queued.from, queued.to]) s[sq] = { ...s[sq], boxShadow: `inset 0 0 0 100vmax ${PREMOVE}` };
+    if (queued) for (const sq of [queued.from, queued.to]) s[sq] = { ...s[sq], backgroundColor: PREMOVE };
     for (const sq of Object.keys(marked)) s[sq] = { ...s[sq], boxShadow: 'inset 0 0 0 100vmax rgb(226 70 60 / 0.55)' };
     return s;
-  }, [lastMove, checkSquare, selected, targets, marked, premove?.queued]);
+  }, [lastMove, checkSquare, selected, targets, marked, queued]);
 
   function tryMove(from: string, to: string) {
     setSelected(null);
     if (premoving) {
-      if (from !== to) premove!.onQueue({ from, to });
+      // Dragging the queued piece on again moves it from where it really stands.
+      const start = queued && from === queued.to ? queued.from : from;
+      if (start !== to) premove!.onQueue({ from: start, to });
+      else premove!.onQueue(null);
       return false;
     }
     return onMove ? onMove(from, to) : false;
@@ -140,7 +153,7 @@ function BoardImpl({
     <div className="relative select-none" style={{ width: size, height: size }}>
       <Chessboard
         options={{
-          position: fen,
+          position: shown,
           boardOrientation: orientation,
           squareStyles,
           arrows,
