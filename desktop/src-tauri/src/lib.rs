@@ -90,6 +90,37 @@ async fn repertoire_delete(db: State<'_, Db>, fen: String, mv: String, color: St
     db.with(|l| l.repertoire_delete(&fen, &mv, &color))
 }
 
+/// Servers the app may read the website's library from: the live backend, and a local one in development.
+const SERVERS: [&str; 3] = ["https://chess-production-5b01.up.railway.app/", "http://localhost:8000/", "http://127.0.0.1:8000/"];
+
+/// Only the website's library and repertoire listings, only on those servers.
+fn allowed_server_url(url: &str) -> bool {
+    SERVERS.iter().any(|base| {
+        url.strip_prefix(base)
+            .is_some_and(|path| (path.starts_with("library/") || path.starts_with("repertoire")) && !path.contains(".."))
+    })
+}
+
+/// GETs JSON from the website's server for "Copy games from the website". Done here rather than
+/// with the page's fetch, which the browser would block (the server need not allow the app's
+/// origin in CORS). Returns the body as text.
+#[tauri::command]
+async fn server_get(url: String) -> Result<String> {
+    if !allowed_server_url(&url) {
+        return Err(format!("Not a library address of the website: {url}"));
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        ureq::get(&url)
+            .call()
+            .map_err(|e| format!("Couldn’t reach the website’s library ({e})"))?
+            .body_mut()
+            .read_to_string()
+            .map_err(|e| format!("Couldn’t read the website’s library ({e})"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// Where the library file is.
 #[tauri::command]
 async fn library_path(db: State<'_, Db>) -> Result<String> {
@@ -126,6 +157,7 @@ macro_rules! commands {
             repertoire_delete,
             library_path,
             save_text_file,
+            server_get,
         ]
     };
 }
@@ -214,6 +246,32 @@ mod ipc_tests {
         call(&w, "delete_folder", json!({"id": fid})).unwrap();
         assert_eq!(call(&w, "list_folders", json!({})).unwrap(), json!([]));
         assert_eq!(call(&w, "library_path", json!({})).unwrap(), "/tmp/library.db");
+    }
+
+    #[test]
+    fn server_reads_are_limited_to_the_websites_library() {
+        assert!(allowed_server_url("https://chess-production-5b01.up.railway.app/library/games"));
+        assert!(allowed_server_url("https://chess-production-5b01.up.railway.app/repertoire?color=white"));
+        assert!(allowed_server_url("http://localhost:8000/library/folders"));
+        assert!(!allowed_server_url("https://chess-production-5b01.up.railway.app/api/analysis/live"));
+        assert!(!allowed_server_url("https://chess-production-5b01.up.railway.app.evil.com/library/games"));
+        assert!(!allowed_server_url("https://example.com/library/games"));
+        assert!(!allowed_server_url("http://localhost:8000/library/../api"));
+        let (_app, w) = app();
+        assert!(call(&w, "server_get", json!({"url": "https://example.com/library/games"})).is_err());
+    }
+
+    /// Reads the live website's library (network): `cargo test -- --ignored`.
+    #[test]
+    #[ignore]
+    fn reads_the_live_websites_library() {
+        let (_app, w) = app();
+        for path in ["library/folders", "library/games?lite=1", "repertoire?color=white"] {
+            let url = format!("{}{path}", SERVERS[0]);
+            let text = call(&w, "server_get", json!({"url": url})).unwrap();
+            let parsed: Value = serde_json::from_str(text.as_str().unwrap()).unwrap();
+            assert!(parsed.is_array(), "{path}: {parsed}");
+        }
     }
 
     #[test]

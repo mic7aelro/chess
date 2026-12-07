@@ -1,9 +1,15 @@
 /** The library kept on the server (MongoDB through backend/routers/library.py and repertoire.py): the website's store. */
 import { API } from './api';
+import { invoke, isDesktop } from './desktop';
 import type { LibraryStore } from './library';
 import type { RepertoireMove } from '@/types';
 
 async function call<T>(base: string, label: string, path: string, init?: RequestInit): Promise<T> {
+  // The desktop app reads the website's library through its Rust side ("Copy games from the
+  // website"): the page's own fetch would be blocked by CORS there.
+  if (isDesktop() && (!init?.method || init.method === 'GET')) {
+    return JSON.parse(await invoke<string>('server_get', { url: `${base}${path}` })) as T;
+  }
   const res = await fetch(`${base}${path}`, {
     headers: { 'Content-Type': 'application/json' },
     ...init,

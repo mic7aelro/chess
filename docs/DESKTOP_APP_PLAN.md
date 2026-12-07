@@ -110,6 +110,6 @@ Rust 1.98 and cargo are already installed on this Mac (arm64).
   - On the website, the library loads through the new store layer, and both exports produce the right files.
 - **Not yet verified by hand:**
   - Clicking through the app itself (Save dialog, restoring a backup from the file picker), because the test session couldn't send clicks to it.
-  - "Copy games from the website", which needs the backend's CORS change (`tauri://localhost`) deployed to Railway first.
+  - "Copy games from the website" in the app itself. Its server reads now go through Rust (`server_get`), so they don't depend on CORS. The ignored test `reads_the_live_websites_library` reads the live listings. The first build used the page's fetch, which Railway's CORS blocked ("Load failed").
   - Whether the full 99 MB engine stays cached between launches (Cache Storage on the `tauri://` origin).
 - **Later:** signing and notarisation (Apple Developer account), auto-update (`tauri-plugin-updater`), Windows/Linux builds.
