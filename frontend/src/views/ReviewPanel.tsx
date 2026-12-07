@@ -24,6 +24,7 @@ import { isHabit, useHabits, usePersonal, type MoveHabit } from '@/lib/personal'
 import { missedAttacks, type MissedAttack } from '@/lib/missedAttacks';
 import { useCoachLog } from '@/lib/coachLog';
 import { cachedExplanation, explainKey, explainMove as askCoach, useCoachAvailable, type ExplainInput, type Explanation } from '@/lib/coach';
+import { isDesktop } from '@/lib/desktop';
 
 export function ReviewPanel() {
   const s = useReview(useShallow((s) => ({
@@ -337,7 +338,14 @@ export function CoachNote({ input, onMove }: { input: ExplainInput; onMove: (mov
   const [answer, setAnswer] = useState<Explanation | null>(() => cachedExplanation(input));
   const [state, setState] = useState<'idle' | 'loading' | 'error'>('idle');
   const [error, setError] = useState<string | null>(null);
-  if (!available) return null;
+  if (!available) {
+    // The desktop app reaches the coach only through the local server; say so rather than hide it silently.
+    return available === false && isDesktop() ? (
+      <p className="mt-2 text-[11.5px] leading-snug text-fg-3">
+        Explain needs the local server: run <span className="font-mono">scripts/local.sh</span> from the repo, then come back.
+      </p>
+    ) : null;
+  }
   async function run(fresh = false) {
     setState('loading');
     try {

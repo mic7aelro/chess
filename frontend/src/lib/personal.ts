@@ -10,7 +10,7 @@
 import { useEffect } from 'react';
 import { create } from 'zustand';
 import { Chess } from 'chess.js';
-import { API } from '@/lib/api';
+import { aiServers } from '@/lib/aiServer';
 import { CHESSCOM_USER_KEY } from '@/lib/autoOpen';
 import type { AnalysisResult } from '@/types';
 
@@ -74,11 +74,20 @@ async function load(result: AnalysisResult, signal: AbortSignal) {
   });
   if (!positions.length) return;
 
-  const res = await fetch(`${API}/api/personal/${encodeURIComponent(user)}/moves`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ positions }), signal,
-  });
-  if (res.status === 404) { usePersonal.getState().noModel.add(user); return; }
-  if (!res.ok) return; // model not loaded on the server: no labels
+  // The desktop app asks the local server first (lib/aiServer.ts); a server that's down or has no model loaded is skipped.
+  let res: Response | null = null;
+  let noModel = true; // every server says this player has no model: don't ask again this session
+  for (const base of aiServers()) {
+    const r = await fetch(`${base}/api/personal/${encodeURIComponent(user)}/moves`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ positions }), signal,
+    }).catch((e) => { if (signal.aborted) throw e; return null; });
+    if (r?.ok) { res = r; break; }
+    if (r?.status !== 404) noModel = false;
+  }
+  if (!res) {
+    if (noModel) usePersonal.getState().noModel.add(user);
+    return; // no server has a model for this player: no labels
+  }
   const { results } = (await res.json()) as { results: { p_played: number; rank: number; top: { uci: string; p: number }[] }[] };
   const habits: (MoveHabit | null)[] = result.moves.map(() => null);
   results.forEach((r, k) => {

@@ -170,13 +170,31 @@ export async function fetchArchives(username: string, signal?: AbortSignal): Pro
 }
 
 /**
+ * The archive's address, made unique every 15 s for a month that can still change.
+ *
+ * chess.com sends `max-age=5`, but its CDN (Cloudflare) keeps serving a copy for minutes (seen: 170–270 s
+ * old), and a revalidating request (`cache: 'no-cache'`) gets a 304 against that stale copy. So a game
+ * you just finished isn't there yet. The CDN keys its copies on the query string, so a new `t` reaches
+ * chess.com itself; one per 15 s keeps polling (15 s / 60 s, lib/autoOpen.ts) from asking any more often.
+ */
+export function monthFetchUrl(month: ArchiveMonth, live: boolean, now = Date.now()) {
+  return live ? `${month.url}?t=${Math.floor(now / 15_000)}` : month.url;
+}
+
+const isCurrentMonth = (month: ArchiveMonth, now = new Date()) =>
+  month.year === now.getUTCFullYear() && month.month === now.getUTCMonth() + 1;
+
+/**
  * Standard-chess games in one monthly archive, newest first. Past months are cached.
- * `fresh` revalidates with chess.com (a cheap 304 when nothing changed) instead of trusting the HTTP cache.
+ * The current month, and any month when `fresh` (Refresh; the first of a month's last-month check),
+ * is fetched past chess.com's CDN copy so the newest game is in it.
  */
 export async function fetchMonth(month: ArchiveMonth, signal?: AbortSignal, { fresh = false } = {}): Promise<ChessComGame[]> {
   const cached = fresh ? undefined : monthCache.get(month.url);
   if (cached) return cached;
-  const res = await fetch(month.url, { signal, cache: fresh ? 'no-cache' : 'default' });
+  const current = isCurrentMonth(month);
+  const live = fresh || current;
+  const res = await fetch(monthFetchUrl(month, live), { signal, cache: live ? 'no-cache' : 'default' });
   if (res.status === 404) return []; // no games that month
   if (!res.ok) throw new Error(`chess.com returned ${res.status}`);
   const { games } = (await res.json()) as {
@@ -200,8 +218,6 @@ export async function fetchMonth(month: ArchiveMonth, signal?: AbortSignal, { fr
       opening: g.eco ? openingFromUrl(g.eco) : undefined,
     }))
     .reverse();
-  const now = new Date();
-  const current = month.year === now.getUTCFullYear() && month.month === now.getUTCMonth() + 1;
   if (!current && !fresh) monthCache.set(month.url, list);
   return list;
 }
