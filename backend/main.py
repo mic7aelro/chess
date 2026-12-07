@@ -44,6 +44,8 @@ async def lifespan(_: FastAPI):
 app = FastAPI(title="Mercury Chess API", lifespan=lifespan)
 
 _cors_origins = os.environ.get("CORS_ORIGINS", "http://localhost:3000").split(",")
+# The desktop app (desktop/, Tauri) loads its page from these origins (macOS/Linux, Windows).
+_cors_origins += ["tauri://localhost", "http://tauri.localhost"]
 app.add_middleware(CORSMiddleware, allow_origins=_cors_origins, allow_methods=["*"], allow_headers=["*"])
 
 app.include_router(analysis_router)

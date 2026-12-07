@@ -1,6 +1,6 @@
-# Desktop app (Tauri) with a local library — proposal
+# Desktop app (Tauri) with a local library — design
 
-Status: **proposal, not built.** Nothing below is scaffolded until it's agreed.
+Status: **agreed 2026-12-06 and built**: SQLite on disk, the website keeps the server library, one-way "Copy games from the website", Mac first. Steps 1–4 below are done. The Cache Storage check for the full engine is still open; see "After the first build" at the end. CLAUDE.md describes how it works now.
 
 ## What you get
 
@@ -99,3 +99,17 @@ Rust 1.98 and cargo are already installed on this Mac (arm64).
 2. **Website library:** keep it on the server (recommended), add IndexedDB offline, or both?
 3. **Desktop ↔ website:** one-way "Import from online library" (recommended to start) or a real two-way sync (a much bigger job)?
 4. **Platforms:** Mac only for now, or Windows/Linux builds too?
+
+## After the first build (2026-12-06)
+
+- `npm run build` in `desktop/` makes `Chess Review.app` (14 MB) and `Chess Review_0.1.0_aarch64.dmg` (5.6 MB) in `desktop/src-tauri/target/release/bundle/`. The first build takes a few minutes; later builds take about a minute.
+- **Verified:**
+  - The app opens and Stockfish Lite runs inside it (live lines to depth 24).
+  - `library.db` is created in `~/Library/Application Support/com.mic7aelr.chess/`.
+  - 7 store tests plus 2 IPC tests (`cargo test` in `desktop/src-tauri`) call every command with the frontend's argument names and JSON shapes.
+  - On the website, the library loads through the new store layer, and both exports produce the right files.
+- **Not yet verified by hand:**
+  - Clicking through the app itself (Save dialog, restoring a backup from the file picker), because the test session couldn't send clicks to it.
+  - "Copy games from the website", which needs the backend's CORS change (`tauri://localhost`) deployed to Railway first.
+  - Whether the full 99 MB engine stays cached between launches (Cache Storage on the `tauri://` origin).
+- **Later:** signing and notarisation (Apple Developer account), auto-update (`tauri-plugin-updater`), Windows/Linux builds.

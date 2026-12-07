@@ -1,5 +1,15 @@
+/**
+ * Saved games, folders and the opening repertoire.
+ *
+ * Two stores sit behind one interface: the website keeps them on the server (libraryServer.ts),
+ * the desktop app keeps them on this computer (libraryLocal.ts → SQLite on the Rust side). The
+ * functions below pick the right one, so callers don't care which.
+ */
+import { Chess } from 'chess.js';
 import type { AnalysisResult, RepertoireMove } from '@/types';
-import { API } from './api';
+import { isDesktop } from './desktop';
+import { serverStore } from './libraryServer';
+import { localStore } from './libraryLocal';
 
 export interface SavedFolder {
   id: string;
@@ -22,143 +32,61 @@ export interface SavedReview {
   result?: AnalysisResult;
 }
 
-const BASE = `${API}/library`;
+export type NewReview = Omit<SavedReview, 'id' | 'savedAt' | 'folderId' | 'result'> & {
+  folderId?: string | null;
+  result: AnalysisResult | null;
+};
 
-async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${BASE}${path}`, {
-    headers: { 'Content-Type': 'application/json' },
-    ...init,
-  });
-  if (!res.ok) {
-    const text = await res.text().catch(() => res.statusText);
-    throw new Error(`Library API error ${res.status}: ${text}`);
-  }
-  if (res.status === 204) return undefined as T;
-  return res.json() as Promise<T>;
+export type NewRepertoireMove = Omit<RepertoireMove, 'id' | 'addedAt'>;
+
+export interface LibraryStore {
+  /** server: the website's online library. local: the desktop app's library on this computer. */
+  kind: 'server' | 'local';
+  getFolders(): Promise<SavedFolder[]>;
+  createFolder(name: string): Promise<SavedFolder>;
+  renameFolder(id: string, name: string): Promise<void>;
+  /** Deletes the folder and the games in it. */
+  deleteFolder(id: string): Promise<void>;
+  /** Saved games without their analyses (fast), newest first. */
+  getReviews(): Promise<SavedReview[]>;
+  /** Saved games with their analyses (export). */
+  getAllReviews(): Promise<SavedReview[]>;
+  getReview(id: string): Promise<SavedReview>;
+  /** Saves a game. One with a `sourceUrl` already in the library updates that entry and returns it. */
+  saveReview(data: NewReview): Promise<SavedReview>;
+  renameReview(id: string, name: string): Promise<void>;
+  deleteReview(id: string): Promise<void>;
+  updateReviewAnalysis(id: string, result: AnalysisResult): Promise<void>;
+  getRepertoire(color: 'white' | 'black'): Promise<RepertoireMove[]>;
+  /** Adds a move, or replaces the one with the same position, move and colour. */
+  addRepertoireMove(move: NewRepertoireMove): Promise<RepertoireMove>;
+  deleteRepertoireMove(fen: string, move: string, color: 'white' | 'black'): Promise<void>;
 }
+
+/** The store this app uses: on this computer in the desktop app, else the server. */
+export function libraryStore(): LibraryStore {
+  return isDesktop() ? localStore : serverStore;
+}
+
+// Call sites import these; each goes to the current store.
+export const getFolders = () => libraryStore().getFolders();
+export const createFolder = (name: string) => libraryStore().createFolder(name);
+export const renameFolder = (id: string, name: string) => libraryStore().renameFolder(id, name);
+export const deleteFolder = (id: string) => libraryStore().deleteFolder(id);
+export const getReviews = () => libraryStore().getReviews();
+export const getReview = (id: string) => libraryStore().getReview(id);
+export const saveReview = (data: NewReview) => libraryStore().saveReview(data);
+export const renameReview = (id: string, name: string) => libraryStore().renameReview(id, name);
+export const deleteReview = (id: string) => libraryStore().deleteReview(id);
+export const updateReviewAnalysis = (id: string, result: AnalysisResult) => libraryStore().updateReviewAnalysis(id, result);
+export const getRepertoire = (color: 'white' | 'black') => libraryStore().getRepertoire(color);
+export const addRepertoireMove = (move: NewRepertoireMove) => libraryStore().addRepertoireMove(move);
+export const deleteRepertoireMove = (fen: string, move: string, color: 'white' | 'black') =>
+  libraryStore().deleteRepertoireMove(fen, move, color);
 
 // ---------------------------------------------------------------------------
-// Folders
+// Repertoire suggestions from saved games
 // ---------------------------------------------------------------------------
-
-export async function getFolders(): Promise<SavedFolder[]> {
-  return req<SavedFolder[]>('/folders');
-}
-
-export async function createFolder(name: string): Promise<SavedFolder> {
-  return req<SavedFolder>('/folders', {
-    method: 'POST',
-    body: JSON.stringify({ name }),
-  });
-}
-
-export async function renameFolder(id: string, name: string): Promise<void> {
-  await req(`/folders/${id}`, {
-    method: 'PATCH',
-    body: JSON.stringify({ name }),
-  });
-}
-
-export async function deleteFolder(id: string): Promise<void> {
-  await req(`/folders/${id}`, { method: 'DELETE' });
-}
-
-// ---------------------------------------------------------------------------
-// Games / Reviews
-// ---------------------------------------------------------------------------
-
-/** Saved games without their analyses (fast). */
-export async function getReviews(): Promise<SavedReview[]> {
-  return req<SavedReview[]>('/games?lite=1');
-}
-
-/** One saved game including its analysis. */
-export async function getReview(id: string): Promise<SavedReview> {
-  return req<SavedReview>(`/games/${id}`);
-}
-
-/** Saves a game. One with a `sourceUrl` already in the library updates that entry and returns it. */
-export async function saveReview(
-  data: Omit<SavedReview, 'id' | 'savedAt' | 'folderId'> & { folderId?: string | null; result: AnalysisResult },
-): Promise<SavedReview> {
-  return req<SavedReview>('/games', {
-    method: 'POST',
-    body: JSON.stringify(data),
-  });
-}
-
-export async function renameReview(id: string, name: string): Promise<void> {
-  await req(`/games/${id}`, {
-    method: 'PATCH',
-    body: JSON.stringify({ name }),
-  });
-}
-
-export async function deleteReview(id: string): Promise<void> {
-  await req(`/games/${id}`, { method: 'DELETE' });
-}
-
-export async function updateReviewAnalysis(
-  id: string,
-  result: AnalysisResult,
-): Promise<void> {
-  await req(`/games/${id}/analysis`, {
-    method: 'PUT',
-    body: JSON.stringify({ result }),
-  });
-}
-
-// ---------------------------------------------------------------------------
-// Repertoire
-// ---------------------------------------------------------------------------
-
-const REP_BASE = `${API}/repertoire`;
-
-async function repReq<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${REP_BASE}${path}`, {
-    headers: { 'Content-Type': 'application/json' },
-    ...init,
-  });
-  if (!res.ok) {
-    const text = await res.text().catch(() => res.statusText);
-    throw new Error(`Repertoire API error ${res.status}: ${text}`);
-  }
-  if (res.status === 204) return undefined as T;
-  return res.json() as Promise<T>;
-}
-
-export async function getRepertoire(color: 'white' | 'black'): Promise<RepertoireMove[]> {
-  return repReq<RepertoireMove[]>(`?color=${color}`);
-}
-
-export async function getRepertoirePosition(
-  fen: string,
-  color: 'white' | 'black',
-): Promise<RepertoireMove | null> {
-  return repReq<RepertoireMove | null>(
-    `/position?fen=${encodeURIComponent(fen)}&color=${color}`,
-  );
-}
-
-export async function addRepertoireMove(
-  move: Omit<RepertoireMove, 'id' | 'addedAt'>,
-): Promise<RepertoireMove> {
-  return repReq<RepertoireMove>('', {
-    method: 'POST',
-    body: JSON.stringify(move),
-  });
-}
-
-export async function deleteRepertoireMove(
-  fen: string,
-  move: string,
-  color: 'white' | 'black',
-): Promise<void> {
-  await repReq('', {
-    method: 'DELETE',
-    body: JSON.stringify({ fen, move, color }),
-  });
-}
 
 export interface ImportCandidate {
   fen: string;
@@ -168,6 +96,33 @@ export interface ImportCandidate {
   count: number;
 }
 
+const SCAN_PLIES = 30;
+const fenKey = (fen: string) => fen.split(' ').slice(0, 4).join(' ');
+
+/**
+ * The moves played for `color` in the first 15 moves of every saved game, most frequent position
+ * first (one suggestion per position: the first move seen there). Runs here, so it works the same
+ * for both stores.
+ */
 export async function importFromGames(color: 'white' | 'black'): Promise<ImportCandidate[]> {
-  return repReq<ImportCandidate[]>(`/import?color=${color}`);
+  return suggestFromGames((await getReviews()).map((g) => g.pgn), color);
+}
+
+export function suggestFromGames(pgns: string[], color: 'white' | 'black'): ImportCandidate[] {
+  const side = color === 'white' ? 'w' : 'b';
+  const found = new Map<string, ImportCandidate>();
+  for (const pgn of pgns) {
+    const chess = new Chess();
+    try {
+      chess.loadPgn(pgn.replace(/\{[^}]*\}/g, ' ').replace(/^;.*$/gm, ''));
+    } catch { continue; }
+    for (const m of chess.history({ verbose: true }).slice(0, SCAN_PLIES)) {
+      if (m.color !== side) continue;
+      const fen = fenKey(m.before);
+      const c = found.get(fen) ?? { fen, move: m.lan, san: m.san, color, count: 0 };
+      c.count++;
+      found.set(fen, c);
+    }
+  }
+  return [...found.values()].sort((a, b) => b.count - a.count);
 }
