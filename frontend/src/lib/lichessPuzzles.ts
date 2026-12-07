@@ -99,6 +99,63 @@ export async function fetchBatch(angle: string, difficulty: Difficulty, nb: numb
   return (data.puzzles ?? []).filter((p) => !unplayable(p)).map((p) => drillFromLichess(p)).filter((d): d is Drill => !!d);
 }
 
+type Fetcher = (angle: string, difficulty: Difficulty, nb: number, signal?: AbortSignal) => Promise<Drill[]>;
+
+// ---------- practice ----------
+
+export const DIFFICULTIES: { id: Difficulty; label: string }[] = [
+  { id: 'easiest', label: 'Easiest' }, { id: 'easier', label: 'Easier' }, { id: 'normal', label: 'Normal' },
+  { id: 'harder', label: 'Harder' }, { id: 'hardest', label: 'Hardest' },
+];
+
+/** Lichess puzzle themes to practise, grouped for the picker. */
+export const THEME_GROUPS: { name: string; themes: string[] }[] = [
+  { name: 'Any', themes: ['mix'] },
+  { name: 'Mates', themes: ['mateIn1', 'mateIn2', 'mateIn3', 'backRankMate', 'smotheredMate'] },
+  { name: 'Tactics', themes: ['fork', 'pin', 'skewer', 'discoveredAttack', 'doubleCheck', 'hangingPiece', 'trappedPiece', 'sacrifice', 'deflection', 'attraction', 'clearance', 'interference', 'intermezzo', 'xRayAttack', 'capturingDefender', 'quietMove', 'defensiveMove', 'zugzwang'] },
+  { name: 'Attack', themes: ['kingsideAttack', 'queensideAttack', 'exposedKing', 'attackingF2F7'] },
+  { name: 'Phase', themes: ['opening', 'middlegame', 'endgame', 'advancedPawn', 'promotion'] },
+  { name: 'Endgames', themes: ['pawnEndgame', 'rookEndgame', 'bishopEndgame', 'knightEndgame', 'queenEndgame'] },
+];
+
+export function themeLabel(theme: string): string {
+  if (theme === 'mix') return 'Any theme';
+  if (theme === 'attackingF2F7') return 'Attack on f2/f7';
+  const n = themeName(theme);
+  return n[0].toUpperCase() + n.slice(1);
+}
+
+/** Practice puzzles for one theme and difficulty, fetched 20 at a time, never the same one twice in a visit. */
+export class PuzzleQueue {
+  private ready: Drill[] = [];
+  private seen = new Set<string>();
+  private loading: Promise<void> | null = null;
+
+  constructor(readonly theme: string, readonly difficulty: Difficulty, private fetcher: Fetcher = fetchBatch) {}
+
+  private async refill(signal?: AbortSignal) {
+    const got = await this.fetcher(this.theme, this.difficulty, 20, signal);
+    const fresh = got.filter((d) => !this.seen.has(d.id));
+    if (!fresh.length) throw new Error('Lichess sent no new puzzles');
+    for (const d of fresh) this.seen.add(d.id);
+    this.ready.push(...fresh);
+  }
+
+  /** Fetch more if two or fewer are left. */
+  prefetch(signal?: AbortSignal): Promise<void> {
+    if (this.ready.length > 2) return Promise.resolve();
+    if (!this.loading) this.loading = this.refill(signal).finally(() => { this.loading = null; });
+    return this.loading;
+  }
+
+  async next(signal?: AbortSignal): Promise<Drill> {
+    while (!this.ready.length) await (this.loading ?? this.prefetch(signal));
+    const d = this.ready.shift()!;
+    this.prefetch(signal).catch(() => {});
+    return d;
+  }
+}
+
 // ---------- the ladder ----------
 
 export const LADDER_BANDS: Difficulty[] = ['easiest', 'easier', 'normal', 'harder', 'hardest'];
@@ -114,8 +171,6 @@ export function rampSlice(drills: Drill[], n: number): Drill[] {
   for (let i = 0; i < n; i++) picked.add(Math.round((i * (sorted.length - 1)) / (n - 1)));
   return [...picked].map((i) => sorted[i]);
 }
-
-type Fetcher = (angle: string, difficulty: Difficulty, nb: number, signal?: AbortSignal) => Promise<Drill[]>;
 
 /** Hands out the ladder's puzzles in order, fetching the next band before the queue runs dry. */
 export class Ladder {

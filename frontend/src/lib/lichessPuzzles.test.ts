@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Chess } from 'chess.js';
 import type { Drill } from './drills';
-import { Ladder, LADDER_BANDS, PER_BAND, addRun, drillFromLichess, puzzleFen, rampSlice, themeName, themeTags, type Difficulty, type LichessPuzzle } from './lichessPuzzles';
+import { Ladder, LADDER_BANDS, PER_BAND, PuzzleQueue, addRun, themeLabel, drillFromLichess, puzzleFen, rampSlice, themeName, themeTags, type Difficulty, type LichessPuzzle } from './lichessPuzzles';
 
 // A real item from GET /api/puzzle/batch/mix (batch items carry no fen).
 const BATCH_ITEM: LichessPuzzle = {
@@ -92,5 +92,27 @@ describe('leaderboard', () => {
     const runs = Array.from({ length: 10 }, (_, i) => ({ score: 10 + i, top: 0, at: i }));
     expect(addRun(runs, { score: 1, top: 0, at: 99 }).rank).toBe(0);
     expect(addRun(runs, { score: 50, top: 0, at: 99 }).runs).toHaveLength(10);
+  });
+});
+
+describe('PuzzleQueue', () => {
+  it('asks for the theme and difficulty picked, and skips puzzles already shown', async () => {
+    const asked: string[] = [];
+    let n = 0;
+    const queue = new PuzzleQueue('fork', 'harder', async (angle, difficulty) => {
+      asked.push(`${angle}/${difficulty}`);
+      n++;
+      return [drill('same', 1700), drill(`x${n}`, 1710)];
+    });
+    const ids = [];
+    for (let i = 0; i < 4; i++) ids.push((await queue.next()).id);
+    expect(new Set(ids).size).toBe(4);
+    expect(ids.filter((id) => id === 'same')).toHaveLength(1);
+    expect(new Set(asked)).toEqual(new Set(['fork/harder']));
+  });
+
+  it('labels themes for the picker', () => {
+    expect(themeLabel('mix')).toBe('Any theme');
+    expect(themeLabel('backRankMate')).toBe('Back rank mate');
   });
 });

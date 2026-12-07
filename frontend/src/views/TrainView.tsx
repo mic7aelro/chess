@@ -15,7 +15,7 @@ import { LEVELS, usePlay } from '@/store/play';
 import { useReview } from '@/store/review';
 import type { RepertoireMove } from '@/types';
 import { AttackDrills } from './AttackDrills';
-import { PuzzleLadder } from './PuzzleLadder';
+import { PuzzlesView } from './PuzzlesView';
 
 const MODE_KEY = 'train-mode';
 type Mode = 'lines' | 'drills' | 'puzzles';
@@ -156,7 +156,7 @@ export function TrainView() {
     </div>
   );
   if (mode === 'drills') return <AttackDrills switcher={switcher} />;
-  if (mode === 'puzzles') return <PuzzleLadder switcher={switcher} />;
+  if (mode === 'puzzles') return <PuzzlesView switcher={switcher} />;
 
   const board = (
     <BoardArea
