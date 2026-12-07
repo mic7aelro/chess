@@ -404,6 +404,11 @@ async def analyse_game(pgn_text: str, on_progress: ProgressFn | None = None) -> 
     scores = [best_score(i) for i in range(total)]
     evals_white = [s if boards[i].turn == chess.WHITE else -s for i, s in enumerate(scores)]
 
+    # Theory ends at the first move that throws away the evaluation, even if masters have played it.
+    # (The game's opening name stays: those moves were still played in that opening.)
+    keep = cls.book_length(len(book_by_ply), scores)
+    book_by_ply = {p: book_by_ply[p] for p in sorted(book_by_ply)[:keep]}
+
     # Opening names propagate forward through the book phase.
     opening_by_ply: dict[int, dict] = {}
     current: dict | None = None

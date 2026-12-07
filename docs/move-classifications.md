@@ -42,7 +42,7 @@ Two steps, both in `classify.py` / `classify.ts` (kept in step, with mirrored te
 
 | # | Class | Rule |
 |---|---|---|
-| — | **Book** | Position is in the Lichess explorer (Masters, then rated Lichess DB), first 20 plies, until the game leaves theory. Excluded from accuracy. |
+| — | **Book** | Position is in the Lichess explorer (Masters, then rated Lichess DB), first 20 plies, until the game leaves theory. Theory also ends at the first move that loses `BOOK_MAX_LOSS` (6%) win probability or more, as much as an inaccuracy, even if masters have played it (`book_length` / `bookLength`); that move and the rest are classified normally. Excluded from accuracy. |
 | 1 | **Miss** | `expected_loss ≥ 0.20`, `win_prob(before) ≥ 0.85`, `win_prob(after) < 0.75` — had it, let it go. |
 | 2 | **Brilliant** | `sacrifice_cp ≥ 200` **and** the move is the engine's top move or within 30 cp of it **and** `expected_loss < 0.02` (0 for the engine's own top move: the before/after searches are separate, so the top move can look a few cp worse than itself) **and** `win_prob(after) ≥ 0.45` **and** the position was not already decided (`score_before < +500`) unless the sacrifice starts a forced mate. |
 | 3 | **Great** | Top move (or within 15 cp), the gap to the second-best line is > 25% win probability, and the position is contested (`0.12 < win_prob(before) < 0.88`). |

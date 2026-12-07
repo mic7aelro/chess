@@ -30,6 +30,9 @@ SACRIFICE_MIN_CP = 200
 # A sacrifice in a position that is already decided is not brilliant (≈ +5 pawns),
 # unless it is the start of a forced mate.
 DECIDED_CP = 500
+# A move in the opening database still ends the book phase if it loses this much win probability
+# (as much as an inaccuracy): being played by masters doesn't make 7...Qb6 at +3 a book move.
+BOOK_MAX_LOSS = 0.06
 
 
 # ---------------------------------------------------------------------------
@@ -227,6 +230,16 @@ def sacrifice_value(board: chess.Board, move: chess.Move, reply_pv: list[chess.M
 # ---------------------------------------------------------------------------
 # Classification
 # ---------------------------------------------------------------------------
+
+def book_length(theory_plies: int, scores: list[int]) -> int:
+    """How many of the first `theory_plies` moves count as book: theory stops at the first move that
+    loses BOOK_MAX_LOSS or more. scores[i] is the engine's eval of position i for the side to move,
+    so move i (0-based) goes from scores[i] to -scores[i + 1] for its mover."""
+    for i in range(min(theory_plies, len(scores) - 1)):
+        if win_prob(scores[i]) - win_prob(-scores[i + 1]) >= BOOK_MAX_LOSS:
+            return i
+    return min(theory_plies, len(scores) - 1)
+
 
 def classify(
     score_before: int,      # engine's best eval for the mover, before the move
