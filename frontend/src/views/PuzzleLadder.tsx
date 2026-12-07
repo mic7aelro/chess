@@ -71,7 +71,14 @@ export function PuzzleLadder({ switcher }: { switcher: React.ReactNode }) {
       begin(d);
     } catch {
       if (signal?.aborted) return;
-      toast('Lichess stopped sending puzzles. Your run is saved.', 'error');
+      const t = tally.current;
+      if (!t.score && !t.misses.length) {
+        // Nothing played yet: back to the start, nothing to save.
+        setPhase('ready');
+        toast('Couldn’t get puzzles from Lichess', 'error');
+        return;
+      }
+      toast(t.score ? 'Lichess stopped sending puzzles. Your run is saved.' : 'Lichess stopped sending puzzles', 'error');
       finishNow();
     } finally {
       if (!signal?.aborted) setLoading(false);
