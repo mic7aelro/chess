@@ -19,7 +19,8 @@ Mercury is a chess game analysis tool that analyses games move-by-move using Sto
 | Database | MongoDB Atlas — `chess` DB with `folders`, `games`, `analyses`, `repertoire` collections |
 | Engine   | Stockfish 19 WebAssembly in the browser (Web Workers, `public/stockfish`); server Stockfish via python-chess as fallback |
 | Openings | Lichess Explorer API (Masters + general DB, optional `LICHESS_TOKEN`) |
-| Hosting  | Vercel (frontend) · Railway (backend) |
+| Desktop  | Tauri 2 (`desktop/`): the frontend's static export in a window; library in SQLite via `rusqlite` |
+| Hosting  | Vercel (frontend) · Railway (backend) · desktop app built locally (`npm run build` in `desktop/`) |
 
 ---
 
@@ -46,6 +47,8 @@ chess/
 │   ├── personal.py              # PersonalMaia: Maia-2 + a learned "you" vector per time class on the mover's Elo embedding
 │   ├── finetune.py, predict.py  # train (vector / top modes, early stopping) and score vs Maia-2; query one position
 │   └── data/, maia2_models/     # archives, dataset, checkpoints, Maia-2 weights (gitignored). Python 3.12
+├── desktop/                     # Tauri 2 app (macOS first): package.json has the Tauri CLI
+│   └── src-tauri/               # Cargo.toml, tauri.conf.json, src/lib.rs (commands), src/library.rs (SQLite store + tests)
 ├── docs/
 │   ├── TODO.md                  # Roadmap and backlog
 │   ├── FRONTEND_SPEC.md
@@ -106,7 +109,8 @@ chess/
 - **Side lines** — drag pieces, click an engine line, or "Best: …" on a mistake to branch; Esc to return
 - **Live engine** — one SSE stream per position (debounced 90 ms, aborted on navigation)
 - **Installable, works offline (PWA)** — `app/manifest.ts`, icons in `public/icons` + `app/icon.svg` / `app/apple-icon.png`, hand-written service worker `public/sw.js` (registered in production only by `components/ServiceWorker.tsx`; dev unregisters it). Caches the page, every `/_next/static` asset and the Lite engine; reviews, play and live lines work offline, the library, Games tab and opening book need a connection. Bump `VERSION` in sw.js to drop old caches
-- **Library** — save/load games with folder organisation, stored in MongoDB Atlas
+- **Library** — save/load games with folder organisation. `lib/library.ts` is one `LibraryStore` interface with two stores: the website's on the server (`libraryServer.ts` → MongoDB Atlas), the desktop app's on the computer (`libraryLocal.ts` → Tauri commands → SQLite). The Library's … menu (`components/LibraryActions.tsx`, `lib/libraryTransfer.ts`) exports every game as one PGN or a JSON backup (folders, games with analyses, repertoire), restores a backup without duplicating, and in the desktop app copies the website's library over. Repertoire suggestions from saved games run in the browser (`suggestFromGames`)
+- **Desktop app** — `desktop/` (Tauri 2): `DESKTOP=1 next build` makes a static export (`output: 'export'`, no `headers()`) that the app loads; no service worker there (`isDesktop()` in `lib/desktop.ts`). Library in `library.db` in the app data folder (`~/Library/Application Support/com.mic7aelr.chess/` on macOS); schema and upsert rules in `desktop/src-tauri/src/library.rs` mirror `backend/routers/library.py` — change both together. "Copy games from the website" reads the server through the Rust side (`server_get`, limited to the backend's `/library/` and `/repertoire` URLs), so it needs no CORS; the backend also allows the app's origins (`tauri://localhost`, `http://tauri.localhost`) for the other API calls (book, tablebase). `npm run dev` / `npm run build` in `desktop/` (needs `frontend/node_modules`; build makes `.app` + `.dmg` in `src-tauri/target/release/bundle/`); `cargo test` in `desktop/src-tauri`
 - **Free play mode** — play from start position, then hit Review to analyse
 - **Attacking trainer (Train tab)** — `views/TrainView.tsx`: Black repertoire lines for the Sicilian Dragon, the King's Indian and the anti-Sicilian / London / Trompowsky sidelines (`lib/trainerLines.ts`, every move checked against the Lichess masters DB), each with a plan and idea chips; one click adds a line to the Black repertoire (stops where your repertoire already plays something else) or spars from its end against a style bot. Plan and next pieces: `docs/ATTACKING_TRAINER_PLAN.md`
 - **Style bots (Tal / Kasparov)** — Play's Opponent picker. Stockfish at full strength, MultiPV 5–6; per level (`STYLE_LEVELS`) a search depth, a margin below the best move, noise and a chance of a loose move, calibrated against Play's Stockfish levels by `frontend/scripts/calibrateBots.calib.ts` (native Stockfish on node budgets; `npx vitest run --config scripts/vitest.calib.config.ts`, env `BOTS`/`LEVELS`/`GAMES`; the measured strength is shown next to the picker, `STYLE_STRENGTH`). `lib/styleBots.ts` picks among moves within that margin, with bonuses from `lib/attack.ts` (checks, king-zone pressure, pawn storms, SEE-confirmed sacrifices; queen trades penalised). Inspired-by styles, not models of the players. Play also starts from any FEN (`usePlay.spar`) and reviews from your side
@@ -116,6 +120,7 @@ chess/
 - **World Championship 2026** — Games view loads Gukesh–Sindarov live from the Lichess broadcast (`WORLD_CHAMPIONSHIP.tourId` in `lib/sources.ts`), shows the match score, polls every 60 s while a game is live; one click reviews a game
 - **Chess.com import** — Games view fetches a player's monthly archives from the chess.com public API (CORS-enabled, straight from the browser); username remembered in localStorage, board oriented to the player's colour
 - **Auto-open finished chess.com games** — `lib/autoOpen.ts` (mounted in `page.tsx`): chess.com has no webhooks, so while the site is visible it polls the remembered player's current month (`fetchRecentGames`, `cache: 'no-cache'` → 304 when unchanged): immediately on returning to the tab/app, every 15 s for 3 min, then every 60 s. A game newer than `chesscom-last-seen:<user>` (and < 2 h old) opens and starts its review; during play, a drill or another review it shows a toast with a Review button instead. First run only records a baseline. Toggle in the Chess.com tab (`chesscom-auto-open`, on by default)
+- **Chess.com games in the library** — `lib/saveGames.ts`: games opened from the Games view or by auto-open carry a `source` (`{ kind: 'chesscom', url, own }`, in `store/review.ts`, also kept in the pending review). A reviewed chess.com game gets a one-click "Add to library" in the review header; your own games (`own`: the remembered player played it) are saved automatically when their review finishes (toggle `chesscom-auto-save`, on by default). Both go in a "Chess.com" folder. `POST /library/games` with `sourceUrl` is idempotent: an existing entry with that URL (or a PGN whose `[Link]` header is that URL) gets the new analysis instead of a duplicate
 
 ---
 
@@ -199,6 +204,7 @@ Set via `NEXT_PUBLIC_API_URL` env var (falls back to `http://localhost:8000`).
 ### Deployment
 - Backend: Railway, Dockerfile builder (`python:3.12-slim` + apt stockfish), auto-deploys on merge to `main`
 - Frontend: Vercel, auto-deploys on merge to `main`
+- Desktop app: built locally (needs Rust): `cd frontend && npm ci`, then `cd ../desktop && npm ci && npm run build` (the build runs `next build` in `frontend/` with `DESKTOP=1`). Unsigned, so open it the first time with right-click → Open
 - Live at: `https://chess.mic7aelr.com`
 - Backend URL: `https://chess-production-5b01.up.railway.app`
 

@@ -13,6 +13,7 @@ import { useEffect, useSyncExternalStore } from 'react';
 import { useReview } from '@/store/review';
 import { fetchRecentGames, validUsername, type ChessComGame } from '@/lib/sources';
 import type { ToastAction, ToastType } from '@/components/Toast';
+import type { GameSource } from '@/types';
 
 export const CHESSCOM_USER_KEY = 'chesscom-username';
 const ENABLED_KEY = 'chesscom-auto-open';
@@ -46,13 +47,20 @@ export function useAutoOpenEnabled() {
   );
 }
 
+/** Where a chess.com game came from; `own` when the remembered player played it. */
+export function chessComSource(game: ChessComGame): GameSource {
+  const me = (typeof localStorage === 'undefined' ? '' : localStorage.getItem(CHESSCOM_USER_KEY) ?? '').trim().toLowerCase();
+  const own = !!me && [game.white.username, game.black.username].some((u) => u.toLowerCase() === me);
+  return { kind: 'chesscom', url: game.url, own };
+}
+
 // ---------- the watcher ----------
 
 type Toast = (message: string, type?: ToastType, action?: ToastAction) => void;
 
 function open(game: ChessComGame, user: string) {
   const asWhite = game.white.username.toLowerCase() === user.toLowerCase();
-  return useReview.getState().openPgn(game.pgn, { review: true, flipped: !asWhite });
+  return useReview.getState().openPgn(game.pgn, { review: true, flipped: !asWhite, source: chessComSource(game) });
 }
 
 /** The newest game not seen before, if it is recent; marks it seen. On the very first check, just remembers where we are. */

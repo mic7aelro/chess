@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { ArrowRight, Download, FilePlus2, Flame, Loader2, RefreshCw, Save, Sparkles } from 'lucide-react';
+import { ArrowRight, BookmarkCheck, BookmarkPlus, Download, FilePlus2, Flame, Loader2, RefreshCw, Save, Sparkles } from 'lucide-react';
 import { selectDisplay, useReview } from '@/store/review';
 import { useLive } from '@/store/live';
 import { EngineLines, LineRow } from '@/components/EngineLines';
@@ -16,6 +16,7 @@ import { SaveDialog } from '@/components/SaveDialog';
 import { CLASSIFICATION_COLOR, ClassificationIcon } from '@/components/ClassificationIcon';
 import { useToast } from '@/components/Toast';
 import { getRepertoire } from '@/lib/library';
+import { addCurrentToLibrary } from '@/lib/saveGames';
 import { TablebaseCard } from '@/components/TablebaseCard';
 import { BAD, CLASSIFICATION_LABEL, START_FEN, buildPgn, formatEval, positionKey, whiteToMove } from '@/lib/chess';
 import type { AnalysisResult, Classification, MoveEval, TopLine } from '@/types';
@@ -26,7 +27,7 @@ import { cachedExplanation, explainKey, explainMove as askCoach, useCoachAvailab
 export function ReviewPanel() {
   const s = useReview(useShallow((s) => ({
     result: s.result, cursor: s.cursor, branch: s.branch, branchIdx: s.branchIdx,
-    quickLoaded: s.quickLoaded, running: s.running, pgn: s.pgn, reviewId: s.reviewId,
+    quickLoaded: s.quickLoaded, running: s.running, pgn: s.pgn, reviewId: s.reviewId, source: s.source,
   })));
   const display = useMemo(() => selectDisplay(s), [s]);
   const [saving, setSaving] = useState(false);
@@ -63,7 +64,10 @@ export function ReviewPanel() {
           <>
             {analysed && (
               <>
-                <button type="button" className="icon-btn" onClick={() => setSaving(true)} aria-label="Save to library" title="Save to library"><Save size={17} /></button>
+                {s.source && !s.running && <AddToLibrary saved={!!s.reviewId} />}
+                {!(s.source && s.reviewId) && (
+                  <button type="button" className="icon-btn" onClick={() => setSaving(true)} aria-label="Save to library…" title="Save to library…"><Save size={17} /></button>
+                )}
                 <button type="button" className="icon-btn" onClick={() => exportJson(s.result!, s.pgn)} aria-label="Export analysis as JSON" title="Export JSON"><Download size={17} /></button>
               </>
             )}
@@ -131,6 +135,35 @@ export function ReviewPanel() {
         />
       )}
     </div>
+  );
+}
+
+/** One click puts a chess.com game in the library; once it is there, this says so. */
+function AddToLibrary({ saved }: { saved: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const { toast } = useToast();
+  if (saved) {
+    return (
+      <span className="flex items-center gap-1.5 px-2 text-[12.5px] text-fg-2" title="In your library — re-reviews update it">
+        <BookmarkCheck size={16} className="text-pos" aria-hidden /> In library
+      </span>
+    );
+  }
+  return (
+    <button
+      type="button"
+      className="btn btn-ghost btn-sm mr-1"
+      disabled={busy}
+      onClick={() => {
+        setBusy(true);
+        addCurrentToLibrary()
+          .then(() => toast('Added to your library', 'success'))
+          .catch((e) => toast(e instanceof Error && /Failed to fetch|Library API/.test(e.message) ? 'Couldn’t reach the library — try again when online' : 'Couldn’t add this game', 'error'))
+          .finally(() => setBusy(false));
+      }}
+    >
+      <BookmarkPlus size={15} /> {busy ? 'Adding…' : 'Add to library'}
+    </button>
   );
 }
 

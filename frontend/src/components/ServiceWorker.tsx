@@ -1,11 +1,13 @@
 'use client';
 
 import { useEffect } from 'react';
+import { isDesktop } from '@/lib/desktop';
 
-/** Registers public/sw.js in production; in dev it unregisters it (it would cache hot-reload chunks). */
+/** Registers public/sw.js in production (not in the desktop app); in dev it unregisters it (it would cache hot-reload chunks). */
 export function ServiceWorker() {
   useEffect(() => {
-    if (!('serviceWorker' in navigator)) return;
+    // The desktop app's files are already on disk: no worker there.
+    if (!('serviceWorker' in navigator) || isDesktop()) return;
     if (process.env.NODE_ENV !== 'production') {
       // A worker left over from a local production run would serve stale dev chunks: remove it.
       navigator.serviceWorker.getRegistrations().then((regs) => regs.forEach((r) => r.unregister())).catch(() => {});

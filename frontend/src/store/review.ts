@@ -2,7 +2,7 @@
 
 import { create } from 'zustand';
 import { Chess } from 'chess.js';
-import type { AnalysisResult, MoveEval } from '@/types';
+import type { AnalysisResult, GameSource, MoveEval } from '@/types';
 import { streamReview } from '@/lib/api';
 import { REVIEW_DEPTH, reviewGame, type ReviewProgress } from '@/lib/engine/review';
 import { EngineError } from '@/lib/engine/uci';
@@ -23,6 +23,8 @@ interface ReviewState {
   result: AnalysisResult | null;
   pgn: string;
   reviewId: string | null;
+  /** Where the loaded game came from when it was opened from outside the library (chess.com). */
+  source: GameSource | null;
   quickLoaded: boolean;
 
   /** Main-line position: 0 = start, i = after move i. */
@@ -41,7 +43,7 @@ interface ReviewState {
 
   setView: (v: View) => void;
   setPgn: (pgn: string) => void;
-  load: (result: AnalysisResult, opts: { pgn: string; reviewId?: string | null; quick?: boolean }) => void;
+  load: (result: AnalysisResult, opts: { pgn: string; reviewId?: string | null; quick?: boolean; source?: GameSource | null }) => void;
   clear: () => void;
   goTo: (cursor: number) => void;
   goToBranch: (idx: number) => void;
@@ -61,10 +63,12 @@ interface ReviewState {
    * Open a game from outside the library (PGN or FEN). `review` runs Stockfish on it, otherwise it is
    * loaded for stepping through. Returns an error message when the text can't be read.
    */
-  openPgn: (text: string, opts?: { review?: boolean; flipped?: boolean }) => string | null;
+  openPgn: (text: string, opts?: { review?: boolean; flipped?: boolean; source?: GameSource | null }) => string | null;
 }
 
 let reviewAbort: AbortController | null = null;
+/** The PGN `source` belongs to: reviewing any other game (Play, a library re-run) drops it. */
+let sourcePgn = '';
 
 const NO_STATS = { white: { accuracy: 0, elo: 0 }, black: { accuracy: 0, elo: 0 }, initial_lines: [] };
 
@@ -91,6 +95,7 @@ export const useReview = create<ReviewState>((set, get) => ({
   result: null,
   pgn: '',
   reviewId: null,
+  source: null,
   quickLoaded: false,
   cursor: 0,
   branch: null,
@@ -104,16 +109,18 @@ export const useReview = create<ReviewState>((set, get) => ({
   setView: (view) => set({ view }),
   setPgn: (pgn) => set({ pgn, error: null }),
 
-  load: (result, { pgn, reviewId = null, quick = false }) =>
+  load: (result, { pgn, reviewId = null, quick = false, source = null }) => {
+    sourcePgn = source ? pgn.trim() : '';
     set({
-      result, pgn, reviewId, quickLoaded: quick,
+      result, pgn, reviewId, source, quickLoaded: quick,
       cursor: 0, branch: null, branchIdx: -1, animate: false, error: null, view: 'review',
       flipped: get().flipped,
-    }),
+    });
+  },
 
   clear: () => {
     get().cancelReview();
-    set({ result: null, pgn: '', reviewId: null, quickLoaded: false, cursor: 0, branch: null, branchIdx: -1, error: null });
+    set({ result: null, pgn: '', reviewId: null, source: null, quickLoaded: false, cursor: 0, branch: null, branchIdx: -1, error: null });
   },
 
   goTo: (cursor) => {
@@ -210,6 +217,7 @@ export const useReview = create<ReviewState>((set, get) => ({
     const controller = new AbortController();
     reviewAbort = controller;
     // Show the game being reviewed right away (unless it is already on the board); the analysis replaces it when done.
+    if (get().source && sourcePgn !== pgn) set({ source: null });
     const showing = get().result && get().pgn.trim() === pgn;
     const preview = showing ? null : unanalysed(pgn);
     set({
@@ -234,6 +242,7 @@ export const useReview = create<ReviewState>((set, get) => ({
           depth: REVIEW_DEPTH,
           reviewId: get().reviewId,
           flipped: get().flipped,
+          source: get().source,
         });
         session = startSession(pending, {
           onServerProgress: (analyzed, total) => onProgress({ analyzed, total }),
@@ -265,10 +274,10 @@ export const useReview = create<ReviewState>((set, get) => ({
         result = await streamReview(pgn, opts);
       }
       if (controller.signal.aborted) return;
-      const reviewId = get().reviewId;
+      const { reviewId, source } = get();
       // Keep the user's place if they were stepping through this game while it was reviewed.
       const keep = get().pgn === pgn && !get().branch ? get().cursor : 0;
-      get().load(result, { pgn, reviewId });
+      get().load(result, { pgn, reviewId, source });
       if (keep) set({ cursor: Math.min(keep, result.moves.length) });
       if (reviewId) updateReviewAnalysis(reviewId, result).catch(() => {});
     } catch (e) {
@@ -292,11 +301,12 @@ export const useReview = create<ReviewState>((set, get) => ({
   resumeReview: () => {
     const p = readPending();
     if (!p || get().running || !canRunLocally()) return;
-    set({ reviewId: p.reviewId, flipped: p.flipped });
+    sourcePgn = p.pgn.trim();
+    set({ reviewId: p.reviewId, flipped: p.flipped, source: p.source ?? null });
     get().review(p.pgn);
   },
 
-  openPgn: (raw, { review = false, flipped } = {}) => {
+  openPgn: (raw, { review = false, flipped, source = null } = {}) => {
     const text = raw.trim();
     if (!text) return 'Nothing to open.';
     const parts = text.split(/\s+/);
@@ -312,13 +322,14 @@ export const useReview = create<ReviewState>((set, get) => ({
     const game = unanalysed(text);
     if (typeof game === 'string') return game;
     // A game from outside must never overwrite the analysis of a library game that was open before.
-    set({ reviewId: null, ...(flipped != null ? { flipped } : {}) });
+    sourcePgn = source ? text : '';
+    set({ reviewId: null, source, ...(flipped != null ? { flipped } : {}) });
     if (review) {
       get().review(text);
       return null;
     }
     get().cancelReview();
-    get().load(game, { pgn: text, quick: true });
+    get().load(game, { pgn: text, quick: true, source });
     return null;
   },
 }));
