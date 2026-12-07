@@ -109,7 +109,7 @@ export function useChessComAutoOpen(toast: Toast) {
       const opponent = asWhite ? game.black.username : game.white.username;
       const st = useReview.getState();
       // Already on screen (you pasted its PGN, whose [Link] names the game): leave it be.
-      if (st.pgn.includes(game.url)) return;
+      if (st.pgn.includes(`"${game.url}"`)) return;
       // Don't take over a game being played here, a repertoire drill, or another review in progress.
       if (st.running || st.view === 'play' || st.view === 'repertoire') {
         toast(`New game vs ${opponent}`, 'info', { label: 'Review', onClick: () => open(game, user) });
