@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { Chess } from 'chess.js';
 import {
-  classify, cpLoss, eloFromAcpl, gameAccuracy, moveAccuracy, sacrificeValue, sacrificedMaterial, scoreRank,
+  bookLength, classify, cpLoss, eloFromAcpl, gameAccuracy, moveAccuracy, sacrificeValue, sacrificedMaterial, scoreRank,
 } from './classify';
 
 // World Championship 2026, game 6 (Gukesh–Sindarov, 0-1)
@@ -77,6 +77,17 @@ describe('scores', () => {
   it('longer mate costs something', () => {
     expect(cpLoss(10001, 10005)).toBeGreaterThan(0);
     expect(cpLoss(10005, 10001)).toBe(0);
+  });
+});
+
+describe('book', () => {
+  // scores[i]: eval of position i for the side to move.
+  it('keeps small swings as book', () => expect(bookLength(3, [30, -25, 35, -40])).toBe(3));
+  it('ends theory at the move that throws the eval (7...Qb6, -0.82 to -2.22)', () =>
+    expect(bookLength(3, [82, -82, 222, -230])).toBe(1));
+  it('is never longer than the theory or the game', () => {
+    expect(bookLength(0, [30, -30])).toBe(0);
+    expect(bookLength(5, [30, -30])).toBe(1);
   });
 });
 

@@ -97,7 +97,7 @@ chess/
 - **Miss detection** — had ≥ 85% WP, dropped below 75%, lost ≥ 20% WP
 - **Accuracy score** — lichess AccuracyPercent (win%-based, volatility-weighted + harmonic mean), book moves excluded
 - **Elo estimation** — interpolated across fixed breakpoints from accuracy %
-- **Opening detection** — Lichess Masters → Lichess general DB fallback; book moves marked, excluded from accuracy
+- **Opening detection** — Lichess Masters → Lichess general DB fallback; book moves marked, excluded from accuracy; theory ends at the first move that loses ≥ 6% win probability, even if it's in the database
 - **SSE streaming** — `/api/analysis/stream` streams progress events then final result
 - **Stockfish 19 on the device** — reviews, live lines and play run in the browser (WASM workers): Lite (2 MB, bundled, default) or full strength (99 MB from unpkg, cached in Cache Storage). The review pool is cores−2 single-thread workers (3 max for full). Falls back to the server endpoints only if the engine can't load
 - **Reviews survive the phone going to the background** — `lib/engine/background.ts`: Wake Lock while a review runs; every searched position saved to localStorage (`pending-review`) so a review resumes where it stopped, also after iOS reloads the tab (`resumeReview` on mount); when the page is hidden on a touch device it hands the game to the server (`POST /api/analysis/jobs`, a text/plain beacon with a client-chosen id) and on return polls `GET /jobs/{id}` — whichever finishes first wins, the other is cancelled; workers that don't answer 8 s after return are restarted

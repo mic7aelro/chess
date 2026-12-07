@@ -22,6 +22,9 @@ export const SACRIFICE_MIN_CP = 200;
 // A sacrifice in a position that is already decided is not brilliant (≈ +5 pawns),
 // unless it is the start of a forced mate.
 export const DECIDED_CP = 500;
+// A move in the opening database still ends the book phase if it loses this much win probability
+// (as much as an inaccuracy): being played by masters doesn't make 7...Qb6 at +3 a book move.
+export const BOOK_MAX_LOSS = 0.06;
 // Plies of the opponent's best line to follow before judging how much material was given up.
 export const SACRIFICE_PV_PLIES = 8;
 
@@ -197,6 +200,19 @@ export function sacrificeValue(fen: string, uci: string, replyPv: string[] | nul
 }
 
 // ---------- classification ----------
+
+/**
+ * How many of the first `theoryPlies` moves count as book: theory stops at the first move that loses
+ * BOOK_MAX_LOSS or more. scores[i] is the eval of position i for the side to move, so move i (0-based)
+ * goes from scores[i] to -scores[i + 1] for its mover.
+ */
+export function bookLength(theoryPlies: number, scores: number[]): number {
+  const n = Math.min(theoryPlies, scores.length - 1);
+  for (let i = 0; i < n; i++) {
+    if (winProb(scores[i]) - winProb(-scores[i + 1]) >= BOOK_MAX_LOSS) return i;
+  }
+  return n;
+}
 
 export function classify(
   scoreBefore: number, // engine's best eval for the mover, before the move

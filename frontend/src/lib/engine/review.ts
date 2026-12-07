@@ -5,7 +5,7 @@
  */
 import { Chess } from 'chess.js';
 import {
-  MATE_BASE, classify, cpLoss, eloFromAcpl, gameAccuracy, sacrificeValue,
+  MATE_BASE, bookLength, classify, cpLoss, eloFromAcpl, gameAccuracy, sacrificeValue,
 } from '@/lib/analysis/classify';
 import type { AnalysisResult, MoveEval, TopLine } from '@/types';
 import { collectBook } from './book';
@@ -85,6 +85,11 @@ export async function reviewGame(
   const scores = fens.map((_, i) => terminal[i] ?? lines(i)[0]?.score ?? 0);
   const whiteToMove = (i: number) => boards[i].turn() === 'w';
   const evalsWhite = scores.map((s, i) => (whiteToMove(i) ? s : -s));
+
+  // Theory ends at the first move that throws away the evaluation, even if masters have played it.
+  // (The game's opening name stays: those moves were still played in that opening.)
+  const keep = bookLength(book.byPly.size, scores);
+  for (const ply of [...book.byPly.keys()]) if (ply > keep) book.byPly.delete(ply);
 
   // Opening names carry forward through the book phase.
   const openingByPly = new Map<number, { name: string; eco: string }>();

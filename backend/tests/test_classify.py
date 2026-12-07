@@ -8,6 +8,7 @@ import chess
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from services.classify import (  # noqa: E402
+    book_length,
     classify,
     cp_loss,
     elo_from_acpl,
@@ -104,6 +105,20 @@ class ScoreTests(unittest.TestCase):
     def test_longer_mate_costs_something(self):
         self.assertGreater(cp_loss(10001, 10005), 0)
         self.assertEqual(cp_loss(10005, 10001), 0)
+
+
+class BookTests(unittest.TestCase):
+    # scores[i]: eval of position i for the side to move.
+    def test_small_swings_stay_book(self):
+        self.assertEqual(book_length(3, [30, -25, 35, -40]), 3)
+
+    def test_theory_ends_at_the_move_that_throws_the_eval(self):
+        # 7...Qb6 in the Old Sicilian: Black goes from -0.82 to -2.22 (about 17% win probability).
+        self.assertEqual(book_length(3, [82, -82, 222, -230]), 1)
+
+    def test_never_longer_than_the_theory_or_the_game(self):
+        self.assertEqual(book_length(0, [30, -30]), 0)
+        self.assertEqual(book_length(5, [30, -30]), 1)
 
 
 class ClassifyTests(unittest.TestCase):
