@@ -2,11 +2,12 @@
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { ArrowRight, BookmarkCheck, BookmarkPlus, Download, FilePlus2, Save, Sparkles } from 'lucide-react';
+import { ArrowRight, BookmarkCheck, BookmarkPlus, Download, FilePlus2, Flame, Loader2, RefreshCw, Save, Sparkles } from 'lucide-react';
 import { selectDisplay, useReview } from '@/store/review';
 import { useLive } from '@/store/live';
 import { EngineLines, LineRow } from '@/components/EngineLines';
 import { explainMove } from '@/lib/analysis/explain';
+import { linkMoves } from '@/lib/analysis/moveLinks';
 import { PanelHeader } from '@/components/PanelHeader';
 import { EvalGraph } from '@/components/EvalGraph';
 import { MoveList } from '@/components/MoveList';
@@ -19,6 +20,9 @@ import { addCurrentToLibrary } from '@/lib/saveGames';
 import { TablebaseCard } from '@/components/TablebaseCard';
 import { BAD, CLASSIFICATION_LABEL, START_FEN, buildPgn, formatEval, positionKey, whiteToMove } from '@/lib/chess';
 import type { AnalysisResult, Classification, MoveEval, TopLine } from '@/types';
+import { isHabit, useHabits, usePersonal, type MoveHabit } from '@/lib/personal';
+import { missedAttacks, type MissedAttack } from '@/lib/missedAttacks';
+import { cachedExplanation, explainKey, explainMove as askCoach, useCoachAvailable, type ExplainInput, type Explanation } from '@/lib/coach';
 
 export function ReviewPanel() {
   const s = useReview(useShallow((s) => ({
@@ -31,6 +35,26 @@ export function ReviewPanel() {
 
   const analysed = !!s.result && !s.quickLoaded && s.result.moves.length > 0;
   const hasGame = !!s.result && s.result.moves.length > 0;
+  useHabits(s.result, analysed);
+  const personal = usePersonal(useShallow((p) => ({ for: p.for, side: p.side, habits: p.habits })));
+  const habits = personal.for === s.result ? personal.habits : null;
+  const habitCounts = useMemo(() => {
+    if (!habits || !s.result || !personal.side) return null;
+    let habit = 0, slip = 0;
+    s.result.moves.forEach((m, i) => {
+      const h = habits[i];
+      if (!h || !m.classification || !BAD.has(m.classification)) return;
+      if (isHabit(h)) habit++; else slip++;
+    });
+    return { side: personal.side, habit, slip };
+  }, [habits, s.result, personal.side]);
+  const missed = useMemo(() => (analysed ? missedAttacks(s.result!) : null), [analysed, s.result]);
+  const missedCounts = useMemo(() => {
+    if (!missed || !s.result) return null;
+    const c = { w: 0, b: 0 };
+    missed.forEach((m, i) => { if (m) c[whiteToMove(i ? s.result!.moves[i - 1].fen : s.result!.starting_fen) ? 'w' : 'b']++; });
+    return c;
+  }, [missed, s.result]);
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -65,8 +89,10 @@ export function ReviewPanel() {
         {analysed && !display.exploring && (
           <div className="max-md:-order-1">
             {s.cursor === 0
-              ? <ReviewSummary result={s.result!} onJump={jumpTo} />
-              : display.move && <Verdict move={display.move} cursor={s.cursor} fenBefore={s.cursor > 1 ? s.result!.moves[s.cursor - 2].fen : s.result!.starting_fen} />}
+              ? <ReviewSummary result={s.result!} onJump={jumpTo} habits={habitCounts} missedAttacks={missedCounts} onJumpMissed={(side) => jumpToMissed(missed, side)} />
+              : display.move && <Verdict move={display.move} cursor={s.cursor} fenBefore={s.cursor > 1 ? s.result!.moves[s.cursor - 2].fen : s.result!.starting_fen}
+                  habit={habits?.[s.cursor - 1] ?? null} isPlayer={!!personal.side && personal.for === s.result && whiteToMove(s.cursor > 1 ? s.result!.moves[s.cursor - 2].fen : s.result!.starting_fen) === (personal.side === 'w')}
+                  playerSide={personal.for === s.result ? personal.side : null} missed={missed?.[s.cursor - 1] ?? null} />}
           </div>
         )}
 
@@ -159,6 +185,18 @@ function jumpTo(cls: Classification, side: 'w' | 'b') {
   goTo(idx.find((c) => c > cursor) ?? idx[0]);
 }
 
+/** Next move (after the cursor, wrapping) where `side` missed an attack. */
+function jumpToMissed(missed: (MissedAttack | null)[] | null, side: 'w' | 'b') {
+  const { result, cursor, goTo } = useReview.getState();
+  if (!result || !missed) return;
+  const idx = missed.map((m, i) => ({ m, i })).filter(({ m, i }) => {
+    const before = i === 0 ? result.starting_fen : result.moves[i - 1].fen;
+    return m && whiteToMove(before) === (side === 'w');
+  }).map(({ i }) => i + 1);
+  if (!idx.length) return;
+  goTo(idx.find((c) => c > cursor) ?? idx[0]);
+}
+
 function LiveLines({ fen }: { fen: string }) {
   const live = useLive(useShallow((l) => ({ lines: l.lines, depth: l.depth, searching: l.searching, error: l.error, fen: l.fen })));
   const playSan = useReview((s) => s.playSan);
@@ -182,7 +220,7 @@ const PHRASE: Record<Classification, string> = {
 };
 
 /** The selected move: verdict, a plain-language explanation and the engine's lines around it. */
-function Verdict({ move, cursor, fenBefore }: { move: MoveEval; cursor: number; fenBefore: string }) {
+function Verdict({ move, cursor, fenBefore, habit, isPlayer, playerSide, missed }: { move: MoveEval; cursor: number; fenBefore: string; habit: MoveHabit | null; isPlayer: boolean; playerSide: 'w' | 'b' | null; missed: MissedAttack | null }) {
   const cls = move.classification;
   const explanation = useMemo(() => explainMove({
     fenBefore, san: move.san, classification: cls,
@@ -212,6 +250,12 @@ function Verdict({ move, cursor, fenBefore }: { move: MoveEval; cursor: number; 
     st.playSan(moves);
   }
 
+  /** A move named in the explanation: its engine line on the board, at that move (← → step through it). */
+  function showMove(moves: string[], ply: number) {
+    playLine(moves);
+    useReview.getState().goToBranch(ply);
+  }
+
   return (
     <div key={cursor} className="card card-tone fade-up overflow-hidden" style={{ '--tone': color } as React.CSSProperties}>
       <div className="flex items-start gap-3 px-3 py-2.5">
@@ -224,6 +268,15 @@ function Verdict({ move, cursor, fenBefore }: { move: MoveEval; cursor: number; 
             <span className="tnum shrink-0 font-mono text-[12px] text-fg-2">{formatEval(move.eval)}</span>
           </p>
           {explanation && <p className="mt-1 text-[12.5px] leading-relaxed text-fg-1">{explanation}</p>}
+          {missed && <MissedAttackNote missed={missed} onPlay={() => playLine(missed.best.moves)} />}
+          {habit && BAD.has(cls) && <HabitNote habit={habit} />}
+          {cls !== 'book' && (() => {
+            const input: ExplainInput = {
+              fenBefore, san: move.san, classification: cls, evalBefore: move.eval_before ?? 0, evalAfter: move.eval,
+              best: move.top_lines?.[0], played: move.played_line ?? undefined, openingName: move.opening_name, isPlayer, playerSide, habit,
+            };
+            return <CoachNote key={explainKey(input)} input={input} onMove={showMove} />;   // new move or new analysis: start over
+          })()}
         </div>
         {legacyBest && (
           <button type="button" className="btn btn-secondary btn-sm shrink-0" onClick={() => playLine([move.best_san!])} title="Play the engine's move as a side line">
@@ -236,6 +289,95 @@ function Verdict({ move, cursor, fenBefore }: { move: MoveEval; cursor: number; 
           {rows.map((r) => <LineRow key={r.label} label={r.label} line={r.line} isWhiteToMove={white} onPlay={playLine} />)}
         </div>
       )}
+    </div>
+  );
+}
+
+/** The engine's move was an attack and this one wasn't (lib/missedAttacks.ts). */
+function MissedAttackNote({ missed, onPlay }: { missed: MissedAttack; onPlay: () => void }) {
+  return (
+    <p className="mt-2 flex items-start gap-2 text-[12.5px] leading-snug text-fg-1">
+      <span className="mt-px flex shrink-0 items-center gap-1 rounded-full bg-[var(--c-mistake)] px-2 py-0.5 text-[11px] font-bold text-[#1a0c03]">
+        <Flame size={11} /> Missed attack
+      </span>
+      <span>
+        <button type="button" onClick={onPlay} className="rounded font-mono font-semibold text-fg-0 underline decoration-dotted underline-offset-2 hover:bg-bg-3" title="Play the attacking line on the board">
+          {missed.best.moves[0]}
+        </button>{' '}
+        was the attacking move ({missed.tags.join(', ')}).
+      </span>
+    </p>
+  );
+}
+
+/** Your own model's verdict on a mistake: would you play it again? (lib/personal.ts) */
+function HabitNote({ habit }: { habit: MoveHabit }) {
+  const habitual = isHabit(habit);
+  const pct = `${Math.round(habit.p * 100)}%`;
+  const usual = habit.top[0]?.san;
+  return (
+    <p className="mt-2 flex items-start gap-2 text-[12.5px] leading-snug text-fg-1">
+      <span className={`mt-px shrink-0 rounded-full px-2 py-0.5 text-[11px] font-bold ${habitual ? 'bg-[#ff8a3d] text-[#1a0c03]' : 'bg-bg-4 text-fg-1'}`}>
+        {habitual ? 'Habit' : 'Slip'}
+      </span>
+      <span>
+        {habitual
+          ? <>Your model expected this ({pct}{habit.rank === 1 ? ', its top pick' : ''}): you&rsquo;d likely play it again. Worth drilling.</>
+          : <>Not your usual move ({pct}). You&rsquo;d more often play <span className="font-mono">{usual}</span> here.</>}
+      </span>
+    </p>
+  );
+}
+
+/** "Explain": a plain-language explanation from the backend coach, grounded in the engine's lines (lib/coach.ts). */
+function CoachNote({ input, onMove }: { input: ExplainInput; onMove: (moves: string[], ply: number) => void }) {
+  const available = useCoachAvailable();
+  const [answer, setAnswer] = useState<Explanation | null>(() => cachedExplanation(input));
+  const [state, setState] = useState<'idle' | 'loading' | 'error'>('idle');
+  const [error, setError] = useState<string | null>(null);
+  if (!available) return null;
+  async function run(fresh = false) {
+    setState('loading');
+    try {
+      setAnswer(await askCoach(input, { fresh }));
+      setState('idle');
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Couldn’t get an explanation');
+      setState('error');
+    }
+  }
+  if (answer) {
+    const { text, lines } = answer;
+    return (
+      <div className="mt-2 rounded-[var(--r-sm)] bg-bg-3 px-2.5 py-2 text-[12.5px] leading-relaxed text-fg-0">
+        <span className={state === 'loading' ? 'opacity-50' : undefined}>
+          {linkMoves(text, input.fenBefore, lines).map((seg, i) => (typeof seg === 'string' ? seg : (
+            <button key={i} type="button" onClick={() => onMove(lines[seg.line] ?? [], seg.ply)}
+              className="font-mono font-semibold text-fg-0 underline decoration-fg-3 decoration-dotted underline-offset-2 hover:decoration-fg-0"
+              title={`Show the ${seg.line === 'best' ? 'better' : 'played'} line on the board from here`}>
+              {seg.text}
+            </button>
+          )))}
+        </span>
+        <span className="mt-1 flex items-center justify-between gap-2 text-[11px] text-fg-3">
+          <span>GPT-6 Luna, from Stockfish&rsquo;s lines</span>
+          <button type="button" className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap hover:text-fg-1 disabled:opacity-60"
+            onClick={() => run(true)} disabled={state === 'loading'} title="Ask for a new explanation">
+            {state === 'loading' ? <Loader2 size={11} className="animate-spin" /> : <RefreshCw size={11} />}
+            {state === 'loading' ? 'Explaining…' : 'Explain again'}
+          </button>
+        </span>
+        {state === 'error' && <span className="mt-1 block text-[11px] text-neg">{error}</span>}
+      </div>
+    );
+  }
+  return (
+    <div className="mt-2 flex items-center gap-2">
+      <button type="button" className="btn btn-ghost btn-sm -ml-2" onClick={() => run()} disabled={state === 'loading'}>
+        {state === 'loading' ? <Loader2 size={14} className="animate-spin" /> : <Sparkles size={14} />}
+        {state === 'loading' ? 'Explaining…' : 'Explain'}
+      </button>
+      {state === 'error' && <span className="text-[12px] text-neg">{error}</span>}
     </div>
   );
 }

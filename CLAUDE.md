@@ -34,10 +34,19 @@ chess/
 │   ├── requirements.txt
 │   ├── routers/
 │   │   ├── analysis.py          # /api/analysis/ — batch, streaming SSE, background jobs, eval, best-move, opening
+│   │   ├── personal.py, coach.py # /api/personal (habit model) · /api/coach (GPT-6 Luna move explanations)
 │   │   └── library.py           # /library/ — folders + games CRUD
 │   └── services/
 │       ├── engine.py            # Stockfish pool, live analysis, review pipeline
 │       └── classify.py          # Classification, sacrifice detection, accuracy (mirrors frontend/src/lib/analysis/classify.ts)
+├── scripts/                    # setup-local.sh (once) + local.sh: run everything locally with the AI tools
+├── ml/                         # Model of you: Maia-2 fine-tuned on your chess.com games (see ml/README.md)
+│   ├── games.py                 # fetch / load the chess.com archive, positions where it was your move
+│   ├── fetch_games.py, stats.py # download the archive; count games and positions per time control
+│   ├── build_dataset.py         # positions you moved in → dataset.jsonl, split by game date (train / val / test)
+│   ├── personal.py              # PersonalMaia: Maia-2 + a learned "you" vector per time class on the mover's Elo embedding
+│   ├── finetune.py, predict.py  # train (vector / top modes, early stopping) and score vs Maia-2; query one position
+│   └── data/, maia2_models/     # archives, dataset, checkpoints, Maia-2 weights (gitignored). Python 3.12
 ├── desktop/                     # Tauri 2 app (macOS first): package.json has the Tauri CLI
 │   └── src-tauri/               # Cargo.toml, tauri.conf.json, src/lib.rs (commands), src/library.rs (SQLite store + tests)
 ├── docs/
@@ -52,7 +61,7 @@ chess/
 │   │   │   ├── layout.tsx
 │   │   │   └── globals.css      # Design tokens + primitives (.btn, .card, .field, .segmented, .move-cell)
 │   │   ├── store/               # zustand: review.ts (game, cursor, side line, review run), play.ts, live.ts
-│   │   ├── views/               # ReviewBoard / ReviewPanel, PlayView, GamesPanel (board + panel per view)
+│   │   ├── views/               # ReviewBoard / ReviewPanel, PlayView, TrainView, GamesPanel (board + panel per view)
 │   │   ├── components/
 │   │   │   ├── Board.tsx        # react-chessboard wrapper: highlights, arrows, classification badge
 │   │   │   ├── BoardArea.tsx    # Player strips + eval bar + board + nav, sized by ResizeObserver
@@ -92,6 +101,8 @@ chess/
 - **SSE streaming** — `/api/analysis/stream` streams progress events then final result
 - **Stockfish 19 on the device** — reviews, live lines and play run in the browser (WASM workers): Lite (2 MB, bundled, default) or full strength (99 MB from unpkg, cached in Cache Storage). The review pool is cores−2 single-thread workers (3 max for full). Falls back to the server endpoints only if the engine can't load
 - **Reviews survive the phone going to the background** — `lib/engine/background.ts`: Wake Lock while a review runs; every searched position saved to localStorage (`pending-review`) so a review resumes where it stopped, also after iOS reloads the tab (`resumeReview` on mount); when the page is hidden on a touch device it hands the game to the server (`POST /api/analysis/jobs`, a text/plain beacon with a client-chosen id) and on return polls `GET /jobs/{id}` — whichever finishes first wins, the other is cancelled; workers that don't answer 8 s after return are restarted
+- **Habits vs slips (model of you)** — `ml/` fine-tunes Maia-2 on your chess.com games (a learned 128-number "you" vector per time class on the mover's Elo embedding); `ml/export_profile.py` writes it to `backend/models/personal/<user>.json`. A **local tool** (not in the Railway image): `scripts/setup-local.sh` installs torch + maia2 (`--no-deps`: its pyzstd pin breaks on Python 3.13+) and downloads Maia-2's weights into `ml/maia2_models` (shared with training); `scripts/local.sh` runs backend + frontend. The backend (`services/personal.py`, `/api/personal/{user}/moves`, Apple GPU when present) returns how likely you were to play each move; without torch it reports unavailable. In reviews of your own blitz/rapid games (remembered chess.com username), each mistake is tagged **Habit** (your model's top pick or ≥ 25%) or **Slip**, and the summary counts them (`lib/personal.ts`)
+- **Explain (GPT-6 Luna)** — `services/coach.py`, `/api/coach/explain`: python-chess replays the best and played lines into verified facts (captures, checks, material, evals, habit) and GPT-6 Luna (Responses API, reasoning effort low, `store=False`) writes 2–4 sentences from those facts only; cached per position+move. Needs `OPENAI_API_KEY` in `backend/.env`; without it `/api/coach/status` reports unavailable and the Explain button stays hidden (`lib/coach.ts`)
 - **Server engine (fallback)** — `/api/analysis/stream`, `GET /api/analysis/live?fen=`, `/api/analysis/best-move`; `GET /api/analysis/book?fen=` tells in-browser reviews whether a position is still theory (uses `LICHESS_TOKEN`; the browser falls back to Lichess masters, and offline there is no book)
 - **Tablebase probe** — `/api/analysis/tablebase` proxies Lichess Syzygy (≤7 pieces); shown inline with DTM/DTZ
 - **Move explanations + lines** — each reviewed move keeps the engine's best two lines (`top_lines`) and the played move's continuation (`played_line`); the verdict shows a plain-language explanation built only from those lines (`lib/analysis/explain.ts`: material won/lost vs the best line, mates, what the better move achieves — material claims must agree with the eval) and clickable Best / Played / Also lines
@@ -101,6 +112,11 @@ chess/
 - **Library** — save/load games with folder organisation. `lib/library.ts` is one `LibraryStore` interface with two stores: the website's on the server (`libraryServer.ts` → MongoDB Atlas), the desktop app's on the computer (`libraryLocal.ts` → Tauri commands → SQLite). The Library's … menu (`components/LibraryActions.tsx`, `lib/libraryTransfer.ts`) exports every game as one PGN or a JSON backup (folders, games with analyses, repertoire), restores a backup without duplicating, and in the desktop app copies the website's library over. Repertoire suggestions from saved games run in the browser (`suggestFromGames`)
 - **Desktop app** — `desktop/` (Tauri 2): `DESKTOP=1 next build` makes a static export (`output: 'export'`, no `headers()`) that the app loads; no service worker there (`isDesktop()` in `lib/desktop.ts`). Library in `library.db` in the app data folder (`~/Library/Application Support/com.mic7aelr.chess/` on macOS); schema and upsert rules in `desktop/src-tauri/src/library.rs` mirror `backend/routers/library.py` — change both together. "Copy games from the website" reads the server through the Rust side (`server_get`, limited to the backend's `/library/` and `/repertoire` URLs), so it needs no CORS; the backend also allows the app's origins (`tauri://localhost`, `http://tauri.localhost`) for the other API calls (book, tablebase). `npm run dev` / `npm run build` in `desktop/` (needs `frontend/node_modules`; build makes `.app` + `.dmg` in `src-tauri/target/release/bundle/`); `cargo test` in `desktop/src-tauri`
 - **Free play mode** — play from start position, then hit Review to analyse
+- **Attacking trainer (Train tab)** — `views/TrainView.tsx`: Black repertoire lines for the Sicilian Dragon, the King's Indian and the anti-Sicilian / London / Trompowsky sidelines (`lib/trainerLines.ts`, every move checked against the Lichess masters DB), each with a plan and idea chips; one click adds a line to the Black repertoire (stops where your repertoire already plays something else) or spars from its end against a style bot. Plan and next pieces: `docs/ATTACKING_TRAINER_PLAN.md`
+- **Style bots (Tal / Kasparov)** — Play's Opponent picker. Stockfish at full strength, MultiPV 5–6; per level (`STYLE_LEVELS`) a search depth, a margin below the best move, noise and a chance of a loose move, calibrated against Play's Stockfish levels by `frontend/scripts/calibrateBots.calib.ts` (native Stockfish on node budgets; `npx vitest run --config scripts/vitest.calib.config.ts`, env `BOTS`/`LEVELS`/`GAMES`; the measured strength is shown next to the picker, `STYLE_STRENGTH`). `lib/styleBots.ts` picks among moves within that margin, with bonuses from `lib/attack.ts` (checks, king-zone pressure, pawn storms, SEE-confirmed sacrifices; queen trades penalised). Inspired-by styles, not models of the players. Play also starts from any FEN (`usePlay.spar`) and reviews from your side
+- **Missed attacks** — `lib/missedAttacks.ts`: a mistake where the review's best move (`top_lines[0]`) was attacking by `lib/attack.ts` and the move played wasn't, or a good/excellent move that let a forced mate go. Flame note on the move (click to play the line), per-side count in the summary (click to jump)
+- **Attack drills (Train → Attack drills)** — `views/AttackDrills.tsx`, `lib/drills.ts`: find-the-attacking-move drills from your own missed attacks (scans the last 40 saved reviews plus the one on screen; your side = chess.com name or "You") and Lichess puzzles with attacking themes (`/api/puzzle/next`, straight from the browser; As Black by default). Leitner spaced repetition in localStorage (`attack-drills`). Game drills accept another attacking move if Stockfish rates it within 50 cp (`lib/engine/drillCheck.ts`); puzzles accept any mate when the answer mates
+- **Puzzle Ladder (Train → Puzzles)** — `views/PuzzleLadder.tsx`, `lib/lichessPuzzles.ts`: survival-style run of Lichess puzzles that get harder one at a time (8 each from the easiest…harder bands, ≈ 650→1830, then the hardest band climbing), one wrong move = a miss, 3 misses end it. Puzzles come from `/api/puzzle/batch/mix?nb=20&difficulty=` (CORS-open, no token; batch items have no fen, so the position is the end of `game.pgn`); all Lichess requests go through one queue (`lichessGet`). Lichess rate-limits the puzzle API per IP (a burst of a few dozen requests is enough): after a 429 nothing is sent for max(60 s, Retry-After), kept in localStorage (`lichess-blocked-until`); the ladder shows a countdown, and mid-run it waits and carries on. Best 10 runs on this device (`puzzle-ladder-runs`); the summary lists missed puzzles to replay, and they join the attack-drill deck. The solve flow (`lib/puzzleSolver.ts`, `usePuzzleSolver`) is shared with Attack drills. **Practice** (Puzzles → Practice, `views/PuzzlePractice.tsx`): any Lichess theme (`THEME_GROUPS`) at one of the five difficulties, 20 fetched at a time (`PuzzleQueue`), a wrong move means look again; theme and difficulty kept in localStorage
 - **World Championship 2026** — Games view loads Gukesh–Sindarov live from the Lichess broadcast (`WORLD_CHAMPIONSHIP.tourId` in `lib/sources.ts`), shows the match score, polls every 60 s while a game is live; one click reviews a game
 - **Chess.com import** — Games view fetches a player's monthly archives from the chess.com public API (CORS-enabled, straight from the browser); username remembered in localStorage, board oriented to the player's colour
 - **Auto-open finished chess.com games** — `lib/autoOpen.ts` (mounted in `page.tsx`): chess.com has no webhooks, so while the site is visible it polls the remembered player's current month (`fetchRecentGames`, `cache: 'no-cache'` → 304 when unchanged): immediately on returning to the tab/app, every 15 s for 3 min, then every 60 s. A game newer than `chesscom-last-seen:<user>` (and < 2 h old) opens and starts its review; during play, a drill or another review it shows a toast with a Review button instead. First run only records a baseline. Toggle in the Chess.com tab (`chesscom-auto-open`, on by default)
@@ -114,6 +130,7 @@ chess/
 - `REVIEW_DEPTH = 18`, MultiPV 2, `ucinewgame` per position (deterministic), same pipeline as `analyse_game`
 - Classification lives in `lib/analysis/classify.ts`; change it together with `backend/services/classify.py` and both test suites (`npm test`, `python -m unittest discover -s tests`)
 - Engine choice persisted in `store/engine.ts` (`engine-settings` in localStorage), picked from the engine-lines header
+- Play's strength levels: `lib/engine/strength.ts` (`PLAY_STRENGTH`, mirrored by `_SKILL_CONFIG` in `backend/services/engine.py`): Skill Level + think time, no UCI_Elo (UCI_Elo 1500 lost to Skill 3); each level beats the one below ~90% in engine matches
 
 ### Server engine (`services/engine.py`, fallback)
 - `ANALYSIS_DEPTH = 18` — batch review depth; every position searched in parallel on `ENGINE_WORKERS` single-thread engines, hash cleared per position (deterministic)
@@ -177,6 +194,8 @@ Set via `NEXT_PUBLIC_API_URL` env var (falls back to `http://localhost:8000`).
 | `LICHESS_TOKEN` | Optional — higher Lichess API rate limits |
 | `ENGINE_THREADS` | `2` — tune to Railway vCPU count (also the default batch worker count) |
 | `ENGINE_HASH_MB` | Optional — live engine hash, default 256 |
+| `OPENAI_API_KEY` | Local `backend/.env` only — enables the Explain button (GPT-6 Luna); `COACH_MODEL` / `COACH_EFFORT` override `gpt-6-luna` / `low` |
+| `MAIA2_DIR` | Local, optional — Maia-2 weights for the habit model (default `ml/maia2_models`); `PERSONAL_THREADS` caps CPU threads |
 
 ### Frontend (Vercel)
 | Var | Description |

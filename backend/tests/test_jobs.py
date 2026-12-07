@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 try:
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
-except ImportError:  # httpx / fastapi missing: skip rather than fail
+except (ImportError, RuntimeError):  # httpx / fastapi missing: skip rather than fail
     TestClient = None
 
 PGN = "1. e4 e5 2. Nf3 Nc6 *"

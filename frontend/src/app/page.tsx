@@ -2,7 +2,7 @@
 
 import { useEffect } from 'react';
 import dynamic from 'next/dynamic';
-import { BookOpen, ChessKnight, Globe, Library, ScrollText, Swords } from 'lucide-react';
+import { BookOpen, ChessKnight, Flame, Globe, Library, ScrollText, Swords } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { ToastProvider, useToast } from '@/components/Toast';
 import { LibraryPanel } from '@/components/LibraryPanel';
@@ -12,6 +12,7 @@ import { ReviewPanel } from '@/views/ReviewPanel';
 import { PanelHeader } from '@/components/PanelHeader';
 import { PlayBoard, PlayPanel } from '@/views/PlayView';
 import { GamesPanel } from '@/views/GamesPanel';
+import { TrainView } from '@/views/TrainView';
 import { useReview, type View } from '@/store/review';
 import { usePlay } from '@/store/play';
 import { useEngineSettings } from '@/store/engine';
@@ -29,6 +30,7 @@ const RepertoirePanel = dynamic(() => import('@/components/RepertoirePanel').the
 const NAV: { view: View; label: string; icon: React.ComponentType<{ size?: number; strokeWidth?: number }> }[] = [
   { view: 'review', label: 'Review', icon: BookOpen },
   { view: 'play', label: 'Play', icon: Swords },
+  { view: 'train', label: 'Train', icon: Flame },
   { view: 'games', label: 'Games', icon: Globe },
   { view: 'library', label: 'Library', icon: Library },
   { view: 'repertoire', label: 'Repertoire', icon: ScrollText },
@@ -79,6 +81,8 @@ function App() {
       <main className="min-h-0 flex-1 overflow-y-auto pb-16 md:overflow-hidden md:pb-0">
         {view === 'repertoire' ? (
           <RepertoirePanel />
+        ) : view === 'train' ? (
+          <TrainView />
         ) : (
           <Workspace
             board={view === 'play' ? <PlayBoard /> : <ReviewBoard />}
@@ -155,7 +159,7 @@ function useKeyboard(view: View) {
         else if (e.key === 'ArrowRight') { e.preventDefault(); p.view(p.idx + 1); }
         return;
       }
-      if (view === 'repertoire') return;
+      if (view === 'repertoire' || view === 'train') return; // they handle their own keys
       const r = useReview.getState();
       switch (e.key) {
         case 'ArrowLeft': e.preventDefault(); r.step(-1); break;

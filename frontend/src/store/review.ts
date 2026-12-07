@@ -14,7 +14,7 @@ import { START_FEN, sanToMove, tryMove } from '@/lib/chess';
 
 export interface Frame { fen: string; san: string; from: string; to: string; uci: string }
 
-export type View = 'review' | 'play' | 'games' | 'library' | 'repertoire';
+export type View = 'review' | 'play' | 'train' | 'games' | 'library' | 'repertoire';
 
 interface ReviewState {
   view: View;

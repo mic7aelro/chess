@@ -11,6 +11,8 @@ from fastapi.middleware.cors import CORSMiddleware  # noqa: E402
 
 from routers.analysis import router as analysis_router  # noqa: E402
 from routers.library import router as library_router  # noqa: E402
+from routers.personal import router as personal_router  # noqa: E402
+from routers.coach import router as coach_router  # noqa: E402
 from routers.repertoire import router as repertoire_router  # noqa: E402
 from services import engine  # noqa: E402
 
@@ -50,6 +52,8 @@ app.add_middleware(CORSMiddleware, allow_origins=_cors_origins, allow_methods=["
 
 app.include_router(analysis_router)
 app.include_router(library_router)
+app.include_router(personal_router)
+app.include_router(coach_router)
 app.include_router(repertoire_router)
 
 

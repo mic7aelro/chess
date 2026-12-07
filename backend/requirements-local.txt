@@ -1,0 +1,11 @@
+# Local-only extras (habit model, see services/personal.py). Installed by scripts/setup-local.sh,
+# which also installs maia2 itself with --no-deps: its pinned pyzstd doesn't load on Python 3.13+.
+torch
+einops
+gdown
+pandas
+pyyaml
+tqdm
+numpy
+pyzstd
+httpx        # FastAPI TestClient, for the backend tests

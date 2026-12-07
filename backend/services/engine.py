@@ -120,6 +120,8 @@ class _EnginePool:
 
 
 _pool = _EnginePool(ENGINE_WORKERS)
+# Playing explanation lines further: two at a time at most (best + played), so two small workers, not the review pool.
+_line_pool = _EnginePool(2)
 
 
 # ---------------------------------------------------------------------------
@@ -206,6 +208,12 @@ async def live_analysis(fen: str, multipv: int = 3, max_depth: int = LIVE_MAX_DE
         analysis.stop()
 
 
+async def principal_variation(board: chess.Board) -> list[chess.Move]:
+    """The engine's main line from `board` at review depth (deterministic: hash cleared per search)."""
+    infos = await _line_pool.analyse(board, multipv=1)
+    return list(infos[0].get("pv", [])) if infos else []
+
+
 async def eval_position(fen: str, depth: int = 18) -> dict[str, Any]:
     """One-shot evaluation (kept for API compatibility)."""
     result: dict[str, Any] = {"eval": 0, "top_lines": [], "depth": 0}
@@ -219,6 +227,7 @@ async def eval_position(fen: str, depth: int = 18) -> dict[str, Any]:
 async def shutdown() -> None:
     global _live_engine
     await _pool.close()
+    await _line_pool.close()
     if _live_engine is not None:
         try:
             await _live_engine.quit()
@@ -483,13 +492,14 @@ _play_engine: chess.engine.SimpleEngine | None = None
 _play_engine_skill: int = -1
 _play_lock = threading.Lock()
 
-# UCI_Elo floor on Stockfish is 1320; weaker levels use Skill Level + a short time budget.
+# Play levels: Skill Level + a think time, no UCI_Elo (it played far below its label). Mirrors
+# frontend/src/lib/engine/strength.ts, where the measurements are.
 _SKILL_CONFIG: dict[int, dict] = {
-    0:  {"use_elo": False, "skill": 0,  "time": 0.05},   # Easy   ≈ 200
-    5:  {"use_elo": False, "skill": 3,  "time": 0.15},   # Medium ≈ 1000
-    11: {"use_elo": True,  "elo": 1500, "skill": 11, "time": 1.0},
-    16: {"use_elo": True,  "elo": 2000, "skill": 16, "time": 1.0},
-    20: {"use_elo": False, "skill": 20, "time": 1.0},     # full strength
+    0:  {"skill": 0,  "time": 0.05},   # Easy
+    5:  {"skill": 3,  "time": 0.15},   # Medium
+    11: {"skill": 5,  "time": 0.5},    # Hard
+    16: {"skill": 8,  "time": 1.0},    # Expert
+    20: {"skill": 20, "time": 1.0},    # full strength
 }
 
 
@@ -501,10 +511,7 @@ def _get_play_engine(skill_level: int) -> tuple[chess.engine.SimpleEngine, float
         _play_engine_skill = -1
     cfg = _SKILL_CONFIG.get(skill_level, _SKILL_CONFIG[20])
     if skill_level != _play_engine_skill:
-        if cfg["use_elo"]:
-            _play_engine.configure({"UCI_LimitStrength": True, "UCI_Elo": cfg["elo"], "Skill Level": cfg["skill"]})
-        else:
-            _play_engine.configure({"UCI_LimitStrength": False, "Skill Level": cfg["skill"]})
+        _play_engine.configure({"UCI_LimitStrength": False, "Skill Level": cfg["skill"]})
         _play_engine_skill = skill_level
     return _play_engine, cfg["time"]
 
