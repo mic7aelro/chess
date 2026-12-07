@@ -8,6 +8,7 @@
  */
 import { Chess } from 'chess.js';
 import { missedAttacks } from './missedAttacks';
+import { drillFromLichess, lichessGet, type LichessPuzzle } from './lichessPuzzles';
 import type { AnalysisResult } from '../types';
 
 export interface Drill {
@@ -25,6 +26,8 @@ export interface Drill {
   title: string;
   link?: string;
   rating?: number;
+  /** The opponent's move that led to the position (Lichess puzzles), to highlight. */
+  lastMove?: { from: string; to: string };
 }
 
 export interface DrillStat { box: number; due: number; seen: number; solved: number }
@@ -126,26 +129,15 @@ const FETCH_THEMES = ['kingsideAttack', 'sacrifice', 'attackingF2F7', 'exposedKi
 
 export type PuzzleLevel = 'easier' | 'normal' | 'harder';
 
-interface LichessPuzzle {
-  game: { id: string };
-  puzzle: { id: string; rating: number; solution: string[]; themes: string[]; fen?: string; initialPly: number };
-}
-
 /** One attacking puzzle from Lichess, from Black's side when `color` says so. */
 export async function fetchPuzzle(opts: { color?: 'white' | 'black'; level?: PuzzleLevel; signal?: AbortSignal } = {}): Promise<Drill> {
   const angle = FETCH_THEMES[Math.floor(Math.random() * FETCH_THEMES.length)];
   const q = new URLSearchParams({ angle, difficulty: opts.level ?? 'normal' });
   if (opts.color) q.set('color', opts.color);
-  const res = await fetch(`https://lichess.org/api/puzzle/next?${q}`, { signal: opts.signal, headers: { Accept: 'application/json' } });
-  if (!res.ok) throw new Error(`Lichess puzzles: ${res.status}`);
-  const data = (await res.json()) as LichessPuzzle;
-  const p = data.puzzle;
-  if (!p.fen) throw new Error('Lichess sent a puzzle without a position');
-  const tags = p.themes.filter((t) => t in ATTACK_THEMES).map((t) => ATTACK_THEMES[t]);
-  return {
-    id: `lichess:${p.id}`, source: 'lichess', fen: p.fen, solution: p.solution, tags,
-    title: `Lichess puzzle ${p.id}`, link: `https://lichess.org/training/${p.id}`, rating: p.rating,
-  };
+  const data = await lichessGet<LichessPuzzle>(`/puzzle/next?${q}`, opts.signal);
+  const drill = data.puzzle.fen ? drillFromLichess(data, (themes) => themes.filter((t) => t in ATTACK_THEMES).map((t) => ATTACK_THEMES[t])) : null;
+  if (!drill) throw new Error('Lichess sent a puzzle without a position');
+  return drill;
 }
 
 /** Lichess's rule: any mate is right when the solution move mates. */
