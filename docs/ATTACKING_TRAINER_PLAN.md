@@ -71,6 +71,8 @@ You asked for an all-in-one trainer, built around the **Dragon** and the **King'
 
 **Also built:** D (find-the-attacking-move drills: your own missed attacks, then Lichess attacking puzzles, with spaced repetition).
 
+**Also built:** strength calibration for the style bots (`frontend/scripts/calibrateBots.calib.ts`). Easy, Medium and Expert play within about 70 Elo of the same Stockfish level. Hard is set between Stockfish Hard and Expert, because Stockfish Hard measured no stronger than Medium.
+
 **Next:** drills from classic attacking games (once you supply PGNs), E (Maia trained on Tal / Kasparov).
 
 | Piece | Needs | Effort |

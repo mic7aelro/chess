@@ -10,7 +10,7 @@ import { useToast } from '@/components/Toast';
 import { addRepertoireMove, getRepertoire } from '@/lib/library';
 import { START_FEN, positionKey } from '@/lib/chess';
 import { GROUPS, LINES, type LineStep, type TrainerLine } from '@/lib/trainerLines';
-import { STYLE_BOTS, type StyleId } from '@/lib/styleBots';
+import { STYLE_BOTS, STYLE_STRENGTH, type StyleId } from '@/lib/styleBots';
 import { LEVELS, usePlay } from '@/store/play';
 import { useReview } from '@/store/review';
 import type { RepertoireMove } from '@/types';
@@ -200,8 +200,9 @@ export function TrainView() {
         </section>
 
         <section className="card flex flex-col gap-2.5 p-3">
-          <div className="flex items-baseline justify-between">
+          <div className="flex items-baseline justify-between gap-2">
             <span className="label">Spar from the end of this line</span>
+            <span className="text-[12px] text-fg-2">{STYLE_STRENGTH[level]}</span>
           </div>
           <div className="segmented">
             {LEVELS.map((l, i) => (

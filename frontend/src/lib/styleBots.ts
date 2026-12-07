@@ -39,16 +39,45 @@ export const STYLE_BOTS: Record<StyleId, StyleBot> = {
   },
 };
 
-/** Per strength level (same five levels as Play): search effort, how far below best it may go, randomness (cp). */
-export const STYLE_LEVELS = [
-  { depth: 5, margin: 250, noise: 80 },
-  { depth: 8, margin: 150, noise: 50 },
-  { depth: 11, margin: 90, noise: 30 },
-  { depth: 14, margin: 55, noise: 15 },
-  { movetime: 1500, margin: 35, noise: 6 },
+export interface StyleLevel {
+  /** Search: a fixed depth, or a time per move (ms). */
+  depth?: number;
+  movetime?: number;
+  /** Candidate moves the engine reports. */
+  multipv: number;
+  /** How far below the best move (cp, times the bot's risk) a candidate may be. */
+  margin: number;
+  /** Random cp added to each candidate's value (times the bot's noise). */
+  noise: number;
+  /** Chance of a loose move: any candidate that doesn't walk into mate, ignoring the margin. */
+  loose: number;
+}
+
+/**
+ * Per strength level (same five levels as Play). Calibrated against Play's Stockfish levels by
+ * scripts/calibrateBots.calib.ts (native Stockfish on node budgets matching the browser engine):
+ * Easy and Medium measured within ~70 Elo of Stockfish Easy / Medium, Expert within ~60 of Stockfish
+ * Expert (34 games per bot and level, so each figure is ±~120 Elo). Hard sits between Stockfish Hard and Expert on purpose: Stockfish Hard (UCI_Elo 1500)
+ * measures no stronger than Medium, so matching it would flatten the ladder.
+ */
+export const STYLE_LEVELS: StyleLevel[] = [
+  { depth: 2, multipv: 6, margin: 300, noise: 150, loose: 0.15 },
+  { depth: 4, multipv: 5, margin: 180, noise: 80, loose: 0.06 },
+  { depth: 5, multipv: 5, margin: 140, noise: 60, loose: 0.05 },
+  { depth: 6, multipv: 5, margin: 120, noise: 45, loose: 0.05 },
+  { movetime: 1500, multipv: 5, margin: 35, noise: 6, loose: 0 },
 ];
 
-export const CANDIDATES = 5;
+/** What each level plays like, measured (see STYLE_LEVELS); shown next to the strength picker. */
+export const STYLE_STRENGTH = [
+  'about Stockfish Easy',
+  'about Stockfish Medium',
+  'between Stockfish Hard and Expert',
+  'about Stockfish Expert',
+  'full strength, with a style',
+] as const;
+
+export const styleLevel = (level: number) => STYLE_LEVELS[Math.max(0, Math.min(STYLE_LEVELS.length - 1, level))];
 
 /** Mate scores squashed so a mate line still outranks everything without overflowing the bonus maths. */
 function asCp(score: number) {
@@ -72,14 +101,20 @@ export function chooseStyled(
   fen: string,
   lines: { pv: string[]; score: number }[],
   bot: StyleBot,
-  level: number,
+  level: number | StyleLevel,
   random: () => number = Math.random,
 ): { uci: string; tags: string[] } | null {
   if (!lines.length) return null;
-  const cfg = STYLE_LEVELS[Math.max(0, Math.min(STYLE_LEVELS.length - 1, level))];
+  const cfg = typeof level === 'number' ? styleLevel(level) : level;
   // Lines can end at different depths, so rank them by score rather than by MultiPV number.
   lines = [...lines].sort((a, b) => b.score - a.score);
   const best = asCp(lines[0].score);
+  if (cfg.loose && random() < cfg.loose) {
+    // A weaker player's move: any candidate that doesn't walk into a mate.
+    const ok = lines.filter((l) => l.pv[0] && asCp(l.score) > -3000);
+    const l = ok[Math.floor(random() * ok.length)] ?? lines[0];
+    return { uci: l.pv[0], tags: attackTags(attackFeatures(fen, l.pv[0], l.pv.slice(1))) };
+  }
   if (best >= 3000) return { uci: lines[0].pv[0], tags: ['checkmate'] }; // a forced mate: just play it
   const floor = best - cfg.margin * bot.risk;
   let pick: { uci: string; tags: string[]; value: number } | null = null;

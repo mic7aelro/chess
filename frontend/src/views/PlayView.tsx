@@ -6,7 +6,7 @@ import { Eye, EyeOff, Flag, Flame, Loader2, RotateCcw, Sparkles, X } from 'lucid
 import { BoardArea } from '@/components/BoardArea';
 import { EngineLines } from '@/components/EngineLines';
 import { LEVELS, opponentName, playFen, usePlay, type Opponent } from '@/store/play';
-import { STYLE_BOTS } from '@/lib/styleBots';
+import { STYLE_BOTS, STYLE_STRENGTH } from '@/lib/styleBots';
 import { useLive, useLiveEngine } from '@/store/live';
 import { useReview } from '@/store/review';
 import { fetchOpening } from '@/lib/api';
@@ -123,7 +123,7 @@ export function PlayPanel() {
           <div className="flex flex-col gap-2">
             <div className="flex items-baseline justify-between">
               <span className="label">Strength</span>
-              {p.opponent === 'stockfish' && <span className="text-[12px] text-fg-2">{LEVELS[p.level].elo}</span>}
+              <span className="text-[12px] text-fg-2">{p.opponent === 'stockfish' ? LEVELS[p.level].elo : STYLE_STRENGTH[p.level]}</span>
             </div>
             <div className="segmented">
               {LEVELS.map((l, i) => (
