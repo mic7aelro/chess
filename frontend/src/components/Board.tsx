@@ -23,6 +23,14 @@ export interface BoardProps {
   arrows?: Arrow[];
   badge?: Classification | null;
   interactive?: boolean;
+  /** Premoves: while it's the other side's turn, your move is queued instead of played. */
+  premove?: Premove | null;
+}
+
+export interface Premove {
+  side: 'w' | 'b';
+  queued: { from: string; to: string } | null;
+  onQueue: (move: { from: string; to: string } | null) => void;
 }
 
 const NO_MARKS: Record<string, true> = {};
@@ -30,6 +38,7 @@ const LIGHT = '#eeeed2';
 const DARK = '#769656';
 const LAST_FROM = 'rgb(255 221 87 / 0.38)';
 const LAST_TO = 'rgb(255 221 87 / 0.52)';
+const PREMOVE = 'rgb(70 130 220 / 0.6)';
 
 function squareCenter(square: string, orientation: 'white' | 'black') {
   const file = square.charCodeAt(0) - 97;
@@ -40,7 +49,7 @@ function squareCenter(square: string, orientation: 'white' | 'black') {
 }
 
 function BoardImpl({
-  fen, orientation, size, lastMove, onMove, animate = false, arrows = [], badge, interactive = true,
+  fen, orientation, size, lastMove, onMove, animate = false, arrows = [], badge, interactive = true, premove,
 }: BoardProps) {
   // Selection and right-click marks belong to the position they were made in.
   const [sel, setSel] = useState<{ fen: string; sq: string | null }>({ fen, sq: null });
@@ -54,10 +63,13 @@ function BoardImpl({
     try { return new Chess(fen); } catch { return null; }
   }, [fen]);
 
+  // Premove mode: the other side is to move and you may queue yours.
+  const premoving = !!premove && !!chess && chess.turn() !== premove.side;
+
   const targets = useMemo(() => {
-    if (!selected || !chess) return [];
+    if (!selected || !chess || premoving) return [];
     return chess.moves({ square: selected as Square, verbose: true }).map((m) => ({ sq: m.to, capture: !!m.captured }));
-  }, [selected, chess]);
+  }, [selected, chess, premoving]);
 
   const checkSquare = useMemo(() => {
     if (!chess || !chess.inCheck()) return null;
@@ -83,16 +95,32 @@ function BoardImpl({
         cursor: 'pointer',
       };
     }
+    const queued = premove?.queued;
+    if (queued) for (const sq of [queued.from, queued.to]) s[sq] = { ...s[sq], boxShadow: `inset 0 0 0 100vmax ${PREMOVE}` };
     for (const sq of Object.keys(marked)) s[sq] = { ...s[sq], boxShadow: 'inset 0 0 0 100vmax rgb(226 70 60 / 0.55)' };
     return s;
-  }, [lastMove, checkSquare, selected, targets, marked]);
+  }, [lastMove, checkSquare, selected, targets, marked, premove?.queued]);
 
   function tryMove(from: string, to: string) {
     setSelected(null);
+    if (premoving) {
+      if (from !== to) premove!.onQueue({ from, to });
+      return false;
+    }
     return onMove ? onMove(from, to) : false;
   }
 
+  const own = (square: string) => chess?.get(square as Square)?.color === premove?.side;
+
   function onSquareClick({ square }: { square: string }) {
+    if (premoving) {
+      // Pick one of your pieces, then any other square; anything else cancels the premove.
+      if (selected && square !== selected && !own(square)) { tryMove(selected, square); return; }
+      if (own(square) && square !== selected) { premove!.onQueue(null); setSelected(square); return; }
+      setSelected(null);
+      premove!.onQueue(null);
+      return;
+    }
     if (!interactive) return;
     setMarked({});
     if (selected && targets.some((t) => t.sq === square)) {
@@ -124,12 +152,14 @@ function BoardImpl({
           darkSquareNotationStyle: { color: LIGHT },
           lightSquareNotationStyle: { color: DARK },
           pieces: customPieces,
-          allowDragging: interactive,
+          allowDragging: interactive || premoving,
+          canDragPiece: premoving ? ({ piece }) => piece.pieceType[0] === premove!.side : undefined,
           animationDurationInMs: animate ? 140 : 0,
           showAnimations: animate,
           clearArrowsOnPositionChange: true,
           onSquareClick,
           onSquareRightClick: ({ square }) => {
+            if (premove?.queued) { premove.onQueue(null); return; }
             const next = { ...marked };
             if (next[square]) delete next[square]; else next[square] = true;
             setMarked(next);

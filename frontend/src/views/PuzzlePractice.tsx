@@ -78,6 +78,7 @@ export function PuzzlePractice({ switcher }: { switcher: React.ReactNode }) {
       orientation={orientation}
       lastMove={last ? { from: last.from, to: last.to } : null}
       onMove={onMove}
+      premove={solver.boardPremove}
       animate
       showEval={false}
       top={{ name: drill ? (orientation === 'black' ? 'White' : 'Black') : '' }}
