@@ -16,15 +16,11 @@ import { encodeUciScore } from '@/lib/analysis/classify';
 import { STYLE_BOTS, chooseStyled, styleLevel, type StyleId } from '@/lib/styleBots';
 import { LINES } from '@/lib/trainerLines';
 import { START_FEN } from '@/lib/chess';
+import { PLAY_STRENGTH } from '@/lib/engine/strength';
 
 const NPS = 67_000;
-/** Play's Stockfish levels (src/lib/engine/live.ts SKILL), by level index. */
-const STOCKFISH = [
-  { skill: 0, ms: 50 },
-  { skill: 3, ms: 150 },
-  { elo: 1500, skill: 11, ms: 1000 },
-  { elo: 2000, skill: 16, ms: 1000 },
-];
+/** Play's Stockfish levels by level index (store/play.ts LEVELS skills → lib/engine/strength.ts). */
+const STOCKFISH = [0, 5, 11, 16].map((k) => PLAY_STRENGTH[k]);
 const MAX_PLIES = 240;
 
 interface Line { multipv: number; score: number; pv: string[] }
@@ -91,8 +87,6 @@ function openings(): string[] {
 async function game(bot: StyleId, level: number, fen: string, botWhite: boolean): Promise<number> {
   const a = new Engine(), b = new Engine();
   const sf = STOCKFISH[level];
-  b.send(`setoption name UCI_LimitStrength value ${sf.elo != null}`);
-  if (sf.elo != null) b.send(`setoption name UCI_Elo value ${sf.elo}`);
   b.send(`setoption name Skill Level value ${sf.skill}`);
   const cfg = styleLevel(level);
   const board = new Chess(fen);

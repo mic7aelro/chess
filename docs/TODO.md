@@ -16,7 +16,7 @@
 - [x] "Review game" button on game end — pipes the completed PGN straight into analysis
 - [x] "New game" button — reset board without going back to menu
 - [x] Choose side (play as white or black)
-- [x] Choose engine difficulty — slider: Easy (~200), Medium (~1000), Hard (~1500), Expert (~2000), Stockfish (max); uses UCI_Elo + Skill Level + time limits per tier
+- [x] Choose engine difficulty — slider: Easy (~200), Medium (~1000), Hard (~1500), Expert (~2000), Stockfish (max); Skill Level + time limit per tier (`lib/engine/strength.ts`; UCI_Elo dropped Dec 2026: it played below Medium)
 - [ ] Save completed game to library (save button — currently review→analysis panel→save works)
 
 ---

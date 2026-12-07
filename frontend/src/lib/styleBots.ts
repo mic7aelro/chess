@@ -55,16 +55,16 @@ export interface StyleLevel {
 
 /**
  * Per strength level (same five levels as Play). Calibrated against Play's Stockfish levels by
- * scripts/calibrateBots.calib.ts (native Stockfish on node budgets matching the browser engine):
- * Easy and Medium measured within ~70 Elo of Stockfish Easy / Medium, Expert within ~60 of Stockfish
- * Expert (34 games per bot and level, so each figure is ±~120 Elo). Hard sits between Stockfish Hard and Expert on purpose: Stockfish Hard (UCI_Elo 1500)
- * measures no stronger than Medium, so matching it would flatten the ladder.
+ * scripts/calibrateBots.calib.ts (native Stockfish on node budgets matching the browser engine; levels
+ * from lib/engine/strength.ts). Each level measured within ~100 Elo of the same Stockfish level
+ * (Kasparov / Tal: Easy +10 / −10, Medium −41 / −73, Hard −10 / −41, Expert +94 / +62), from 34 games per
+ * bot and level, so each figure is ±~120 Elo. Rerun it when Play's levels change.
  */
 export const STYLE_LEVELS: StyleLevel[] = [
   { depth: 2, multipv: 6, margin: 300, noise: 150, loose: 0.15 },
   { depth: 4, multipv: 5, margin: 180, noise: 80, loose: 0.06 },
-  { depth: 5, multipv: 5, margin: 140, noise: 60, loose: 0.05 },
-  { depth: 6, multipv: 5, margin: 120, noise: 45, loose: 0.05 },
+  { depth: 6, multipv: 5, margin: 130, noise: 50, loose: 0.04 },
+  { depth: 9, multipv: 5, margin: 90, noise: 35, loose: 0.02 },
   { movetime: 1500, multipv: 5, margin: 35, noise: 6, loose: 0 },
 ];
 
@@ -72,7 +72,7 @@ export const STYLE_LEVELS: StyleLevel[] = [
 export const STYLE_STRENGTH = [
   'about Stockfish Easy',
   'about Stockfish Medium',
-  'between Stockfish Hard and Expert',
+  'about Stockfish Hard',
   'about Stockfish Expert',
   'full strength, with a style',
 ] as const;
