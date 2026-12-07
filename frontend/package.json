@@ -10,6 +10,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@tauri-apps/api": "^2.13.0",
     "chess.js": "^1.4.0",
     "lucide-react": "^1.14.0",
     "next": "16.2.3",
