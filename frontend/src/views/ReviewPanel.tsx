@@ -22,6 +22,7 @@ import { BAD, CLASSIFICATION_LABEL, START_FEN, buildPgn, formatEval, positionKey
 import type { AnalysisResult, Classification, MoveEval, TopLine } from '@/types';
 import { isHabit, useHabits, usePersonal, type MoveHabit } from '@/lib/personal';
 import { missedAttacks, type MissedAttack } from '@/lib/missedAttacks';
+import { useCoachLog } from '@/lib/coachLog';
 import { cachedExplanation, explainKey, explainMove as askCoach, useCoachAvailable, type ExplainInput, type Explanation } from '@/lib/coach';
 
 export function ReviewPanel() {
@@ -38,6 +39,7 @@ export function ReviewPanel() {
   useHabits(s.result, analysed);
   const personal = usePersonal(useShallow((p) => ({ for: p.for, side: p.side, habits: p.habits })));
   const habits = personal.for === s.result ? personal.habits : null;
+  useCoachLog(s.result, analysed && !s.running, s.reviewId, habits);   // your games feed Train → Coach
   const habitCounts = useMemo(() => {
     if (!habits || !s.result || !personal.side) return null;
     let habit = 0, slip = 0;
@@ -294,7 +296,7 @@ function Verdict({ move, cursor, fenBefore, habit, isPlayer, playerSide, missed 
 }
 
 /** The engine's move was an attack and this one wasn't (lib/missedAttacks.ts). */
-function MissedAttackNote({ missed, onPlay }: { missed: MissedAttack; onPlay: () => void }) {
+export function MissedAttackNote({ missed, onPlay }: { missed: MissedAttack; onPlay: () => void }) {
   return (
     <p className="mt-2 flex items-start gap-2 text-[12.5px] leading-snug text-fg-1">
       <span className="mt-px flex shrink-0 items-center gap-1 rounded-full bg-[var(--c-mistake)] px-2 py-0.5 text-[11px] font-bold text-[#1a0c03]">
@@ -311,7 +313,7 @@ function MissedAttackNote({ missed, onPlay }: { missed: MissedAttack; onPlay: ()
 }
 
 /** Your own model's verdict on a mistake: would you play it again? (lib/personal.ts) */
-function HabitNote({ habit }: { habit: MoveHabit }) {
+export function HabitNote({ habit }: { habit: MoveHabit }) {
   const habitual = isHabit(habit);
   const pct = `${Math.round(habit.p * 100)}%`;
   const usual = habit.top[0]?.san;
@@ -330,7 +332,7 @@ function HabitNote({ habit }: { habit: MoveHabit }) {
 }
 
 /** "Explain": a plain-language explanation from the backend coach, grounded in the engine's lines (lib/coach.ts). */
-function CoachNote({ input, onMove }: { input: ExplainInput; onMove: (moves: string[], ply: number) => void }) {
+export function CoachNote({ input, onMove }: { input: ExplainInput; onMove: (moves: string[], ply: number) => void }) {
   const available = useCoachAvailable();
   const [answer, setAnswer] = useState<Explanation | null>(() => cachedExplanation(input));
   const [state, setState] = useState<'idle' | 'loading' | 'error'>('idle');
