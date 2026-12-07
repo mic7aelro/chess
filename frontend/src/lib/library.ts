@@ -15,6 +15,8 @@ export interface SavedReview {
   white?: string;
   black?: string;
   date?: string;
+  /** Where the game was played (a chess.com game URL); one library entry per URL. */
+  sourceUrl?: string | null;
   savedAt: number;
   /** Present on full fetches; omitted by the lite listing. */
   result?: AnalysisResult;
@@ -75,6 +77,7 @@ export async function getReview(id: string): Promise<SavedReview> {
   return req<SavedReview>(`/games/${id}`);
 }
 
+/** Saves a game. One with a `sourceUrl` already in the library updates that entry and returns it. */
 export async function saveReview(
   data: Omit<SavedReview, 'id' | 'savedAt' | 'folderId'> & { folderId?: string | null; result: AnalysisResult },
 ): Promise<SavedReview> {

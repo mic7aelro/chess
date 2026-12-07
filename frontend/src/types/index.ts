@@ -70,3 +70,10 @@ export interface AnalysisResult {
   /** Which engine produced the review, e.g. "Stockfish 19 Lite" (in-browser reviews). */
   engine?: string;
 }
+
+/** Where a game opened from outside the library came from. `own`: one of the remembered chess.com player's games. */
+export interface GameSource {
+  kind: 'chesscom';
+  url: string;
+  own: boolean;
+}

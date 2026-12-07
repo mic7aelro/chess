@@ -1,3 +1,4 @@
+import re
 from datetime import datetime, timezone
 from typing import Any
 
@@ -38,6 +39,7 @@ def _fmt_game(doc: dict) -> dict:
         "white": doc.get("white"),
         "black": doc.get("black"),
         "date": doc.get("date"),
+        "sourceUrl": doc.get("sourceUrl"),
         "savedAt": int(doc["savedAt"].timestamp() * 1000),
         "analysisId": str(doc["analysisId"]) if doc.get("analysisId") else None,
     }
@@ -114,6 +116,9 @@ class GameSave(BaseModel):
     white: str | None = None
     black: str | None = None
     date: str | None = None
+    # Where the game was played (a chess.com game URL). Saving a game whose URL is already in the
+    # library updates that entry instead of adding a second one.
+    sourceUrl: str | None = None
     result: Any  # full AnalysisResult JSON
 
 
@@ -141,9 +146,34 @@ async def list_games(lite: bool = False):
     ]
 
 
+async def _find_by_source(db, url: str) -> dict | None:
+    # Games saved before sourceUrl existed still carry chess.com's [Link "…"] header in their PGN.
+    link = re.escape(f'[Link "{url}"]')
+    return await db["games"].find_one({"$or": [{"sourceUrl": url}, {"pgn": {"$regex": link}}]})
+
+
+async def _set_analysis(db, game: dict, result: Any) -> None:
+    now = datetime.now(timezone.utc)
+    if game.get("analysisId"):
+        await db["analyses"].update_one({"_id": game["analysisId"]}, {"$set": {"result": result, "analyzedAt": now}})
+    else:
+        res = await db["analyses"].insert_one({"result": result, "analyzedAt": now})
+        await db["games"].update_one({"_id": game["_id"]}, {"$set": {"analysisId": res.inserted_id}})
+        game["analysisId"] = res.inserted_id
+
+
 @router.post("/games", status_code=201)
 async def save_game(body: GameSave):
     db = get_db()
+
+    if body.sourceUrl:
+        existing = await _find_by_source(db, body.sourceUrl)
+        if existing:
+            await _set_analysis(db, existing, body.result)
+            if not existing.get("sourceUrl"):
+                await db["games"].update_one({"_id": existing["_id"]}, {"$set": {"sourceUrl": body.sourceUrl}})
+                existing["sourceUrl"] = body.sourceUrl
+            return _fmt_game_with_result(existing, {"result": body.result})
 
     # Store heavy analysis data separately
     analysis_doc = {
@@ -166,6 +196,8 @@ async def save_game(body: GameSave):
         game_doc["black"] = body.black
     if body.date:
         game_doc["date"] = body.date
+    if body.sourceUrl:
+        game_doc["sourceUrl"] = body.sourceUrl
 
     game_res = await db["games"].insert_one(game_doc)
     game_doc["_id"] = game_res.inserted_id
@@ -217,19 +249,5 @@ async def update_game_analysis(game_id: str, body: dict):
     if not game:
         raise HTTPException(status_code=404, detail="Game not found")
 
-    result = body.get("result")
-    if game.get("analysisId"):
-        await db["analyses"].update_one(
-            {"_id": game["analysisId"]},
-            {"$set": {"result": result, "analyzedAt": datetime.now(timezone.utc)}},
-        )
-    else:
-        analysis_res = await db["analyses"].insert_one({
-            "result": result,
-            "analyzedAt": datetime.now(timezone.utc),
-        })
-        await db["games"].update_one(
-            {"_id": oid},
-            {"$set": {"analysisId": analysis_res.inserted_id}},
-        )
+    await _set_analysis(db, game, body.get("result"))
     return {"ok": True}
