@@ -1,8 +1,8 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { ArrowRight, BookmarkCheck, BookmarkPlus, Download, FilePlus2, Flame, Loader2, RefreshCw, Save, Sparkles } from 'lucide-react';
+import { ArrowRight, BookmarkCheck, BookmarkPlus, Download, FilePlus2, Flame, ImagePlus, Loader2, RefreshCw, Save, Sparkles } from 'lucide-react';
 import { selectDisplay, useReview } from '@/store/review';
 import { useLive } from '@/store/live';
 import { EngineLines, LineRow } from '@/components/EngineLines';
@@ -18,6 +18,8 @@ import { useToast } from '@/components/Toast';
 import { getRepertoire } from '@/lib/library';
 import { addCurrentToLibrary } from '@/lib/saveGames';
 import { TablebaseCard } from '@/components/TablebaseCard';
+import { PositionFromImage } from '@/components/PositionFromImage';
+import { firstImage } from '@/lib/vision/browser';
 import { BAD, CLASSIFICATION_LABEL, START_FEN, buildPgn, formatEval, positionKey, whiteToMove } from '@/lib/chess';
 import type { AnalysisResult, Classification, MoveEval, TopLine } from '@/types';
 import { isHabit, useHabits, usePersonal, type MoveHabit } from '@/lib/personal';
@@ -423,6 +425,28 @@ function ImportCard() {
     pgn: s.pgn, error: s.error, setPgn: s.setPgn, review: s.review, openPgn: s.openPgn,
   })));
   const [localError, setLocalError] = useState<string | null>(null);
+  const [picture, setPicture] = useState<File | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+
+  // ⌘V of a screenshot anywhere on the page (text still pastes into the box as before).
+  useEffect(() => {
+    function onPaste(e: ClipboardEvent) {
+      const img = firstImage(e.clipboardData?.files);
+      if (!img) return;
+      e.preventDefault();
+      setPicture(img);
+    }
+    window.addEventListener('paste', onPaste);
+    return () => window.removeEventListener('paste', onPaste);
+  }, []);
+
+  // With the app installed (service worker running), fetch the board reader ahead so it works offline too.
+  useEffect(() => {
+    if (!navigator.serviceWorker?.controller) return;
+    const t = setTimeout(() => { import('@/lib/vision/recognize').then((m) => m.defaultModel()).catch(() => {}); }, 4000);
+    return () => clearTimeout(t);
+  }, []);
 
   function quickLoad() {
     if (!pgn.trim()) return;
@@ -431,10 +455,21 @@ function ImportCard() {
 
   const err = localError ?? error;
   return (
-    <div className="card flex flex-col gap-3 p-3">
+    <div
+      className={`card relative flex flex-col gap-3 p-3 ${dragging ? 'ring-2 ring-fg-2' : ''}`}
+      onDragOver={(e) => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragging(true); } }}
+      onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false); }}
+      onDrop={(e) => {
+        const img = firstImage(e.dataTransfer.files);
+        setDragging(false);
+        if (!img) return;
+        e.preventDefault();
+        setPicture(img);
+      }}
+    >
       <textarea
         className="field h-36 resize-none font-mono text-[12px] leading-relaxed"
-        placeholder={'Paste a PGN or FEN\n\n1. e4 e5 2. Nf3 Nc6 …'}
+        placeholder={'Paste a PGN, a FEN or a screenshot of a board\n\n1. e4 e5 2. Nf3 Nc6 …'}
         value={pgn}
         onChange={(e) => { setPgn(e.target.value); setLocalError(null); }}
         onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) review(); }}
@@ -449,10 +484,23 @@ function ImportCard() {
         <button type="button" className="btn btn-secondary" onClick={quickLoad} disabled={!pgn.trim()} title="Step through the moves without a full review">
           Open
         </button>
+        <button type="button" className="btn btn-secondary px-2.5" onClick={() => fileInput.current?.click()} title="Position from a picture of a board" aria-label="Position from a picture of a board">
+          <ImagePlus size={16} />
+        </button>
+        <input
+          ref={fileInput} type="file" accept="image/*" className="hidden"
+          onChange={(e) => { const img = firstImage(e.target.files); e.target.value = ''; if (img) setPicture(img); }}
+        />
       </div>
       <p className="text-[12px] text-fg-3">
-        Or move pieces on the board to explore with the engine. <span className="kbd">⌘</span> <span className="kbd">↵</span> reviews.
+        Or move pieces on the board to explore with the engine. <span className="kbd">⌘</span> <span className="kbd">↵</span> reviews. Paste, drop or pick a screenshot of a board to set up its position.
       </p>
+      {dragging && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center rounded-[inherit] bg-bg-1/90 text-[13px] font-medium text-fg-0">
+          Drop the picture to read its position
+        </div>
+      )}
+      {picture && <PositionFromImage file={picture} onClose={() => setPicture(null)} />}
     </div>
   );
 }
