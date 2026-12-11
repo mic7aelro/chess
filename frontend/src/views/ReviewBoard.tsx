@@ -19,7 +19,7 @@ export function ReviewBoard() {
     animate: s.animate, flipped: s.flipped, quickLoaded: s.quickLoaded,
   })));
   const actions = useReview(useShallow((s) => ({
-    playMove: s.playMove, flip: s.flip, first: s.first, last: s.last, step: s.step,
+    playMove: s.playMove, flip: s.flip, first: s.first, last: s.last, step: s.step, exitBranch: s.exitBranch,
   })));
   const display = useMemo(() => selectDisplay(s), [s]);
   useLiveEngine(display.fen);
@@ -71,7 +71,14 @@ export function ReviewBoard() {
   }), [actions, exploring, s.cursor, s.branchIdx, s.branch, maxCursor]);
 
   const footer = useMemo(() => {
-    if (exploring) return <span>Side line · <span className="kbd">Esc</span> back to the game</span>;
+    // A button, not only the Esc hint: phones have no Esc key, and on narrow screens the hint was cut to "back to …".
+    if (exploring) return (
+      <span className="inline-flex max-w-full items-center gap-1.5">
+        <span className="max-lg:hidden">Side line ·</span>
+        <button type="button" onClick={actions.exitBranch} className="shrink-0 font-medium text-fg-1 underline decoration-line-strong underline-offset-2 hover:text-fg-0">Back to game</button>
+        <span className="max-md:hidden"><span className="kbd">Esc</span></span>
+      </span>
+    );
     const named = [...moves.slice(0, s.cursor)].reverse().find((m) => m.opening_name);
     const op = named ?? (s.cursor > 0 && s.result?.opening ? { opening_name: s.result.opening.name, opening_eco: s.result.opening.eco } : null);
     const opening = op?.opening_name ? <span><span className="font-mono text-fg-3">{op.opening_eco}</span> {op.opening_name}</span> : null;
@@ -93,7 +100,7 @@ export function ReviewBoard() {
         {opening && <span className="max-md:hidden">{opening}</span>}
       </>
     );
-  }, [exploring, moves, s.cursor, s.result, analysed, display.move]);
+  }, [exploring, actions.exitBranch, moves, s.cursor, s.result, analysed, display.move]);
 
   return (
     <BoardArea
