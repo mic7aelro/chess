@@ -44,19 +44,31 @@ function BoardAreaImpl(p: Props) {
   useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
+    // Phones: the page scrolls, so the board takes the width, but no more than the screen shows above the tab bar
+    // (landscape phones and the iPhone Duo's screens are short: strips and controls must stay in view).
+    const main = el.closest('main');
     const measure = () => {
       const { width, height } = el.getBoundingClientRect();
       const mobile = window.innerWidth < 768;
       const w = width - (showEval ? BAR + GAP : 0);
       const scale = mobile ? 1 : Math.min(1.4, Math.max(1, height / 1000));
       const reserved = (STRIP * 2 + CONTROLS) * scale + GAP * 3;
-      const h = mobile ? Math.max(w, 0) : height - reserved;
+      let h = height - reserved;
+      if (mobile) {
+        h = w;
+        if (main) {
+          const cs = getComputedStyle(main);
+          const visible = main.clientHeight - parseFloat(cs.paddingBottom) - (el.getBoundingClientRect().top - main.getBoundingClientRect().top + main.scrollTop);
+          h = Math.min(w, visible - reserved);
+        }
+      }
       setK(scale);
       setSize(Math.max(200, Math.floor(Math.min(w, h))));
     };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
+    if (main) ro.observe(main);
     return () => ro.disconnect();
   }, [showEval]);
 
