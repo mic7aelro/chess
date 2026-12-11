@@ -49,6 +49,15 @@
   --dur: 170ms;
 
   --rail-w: 64px;
+
+  /* Safe areas (status bar, camera, home indicator). Read every inset through these, one side at a time:
+     they are asymmetric on some devices (iPhone Duo: a status column on the right of the cover display,
+     a camera band at the top of the inner one). All 0 on desktop and in Safari's portrait tab view. */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --tabbar-h: calc(4rem + var(--safe-bottom));   /* phone tab bar: 64px of buttons above the home indicator */
   --panel-w: clamp(340px, 30vw, 420px);
 
   color-scheme: dark;

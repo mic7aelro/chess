@@ -57,7 +57,7 @@ function App() {
   }, []);
 
   return (
-    <div className="flex h-dvh flex-col bg-bg-0 md:flex-row">
+    <div className="flex h-dvh flex-col bg-bg-0 pt-[var(--safe-top)] pr-[var(--safe-right)] pl-[var(--safe-left)] md:flex-row md:pb-[var(--safe-bottom)]">
       {/* Desktop rail */}
       <nav aria-label="Main" className="hidden w-[var(--rail-w)] shrink-0 flex-col items-center gap-1 border-r border-line bg-bg-1 py-3 md:flex">
         <div className="mb-3 flex h-9 w-9 items-center justify-center rounded-[var(--r-sm)] bg-fg-0 text-bg-0" aria-hidden>
@@ -78,7 +78,7 @@ function App() {
         <OfflineMark />
       </nav>
 
-      <main className="min-h-0 flex-1 overflow-y-auto pb-16 md:overflow-hidden md:pb-0">
+      <main className="min-h-0 flex-1 overflow-y-auto pb-[var(--tabbar-h)] md:overflow-hidden md:pb-0">
         {view === 'repertoire' ? (
           <RepertoirePanel />
         ) : view === 'train' ? (
@@ -92,7 +92,7 @@ function App() {
       </main>
 
       {/* Mobile tab bar */}
-      <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-40 flex h-16 border-t border-line bg-bg-1/95 pb-[env(safe-area-inset-bottom)] backdrop-blur md:hidden">
+      <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-40 flex h-[var(--tabbar-h)] border-t border-line bg-bg-1/95 pr-[var(--safe-right)] pb-[var(--safe-bottom)] pl-[var(--safe-left)] backdrop-blur md:hidden">
         {NAV.map(({ view: v, label, icon: Icon }) => (
           <button
             key={v}
