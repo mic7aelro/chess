@@ -157,6 +157,15 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(sac_line(fen, "Qb8+", ["Nxb8", "Rd8#"]), 900)
         self.assertEqual(classify(10002, 10001, is_top_move=True, sacrifice_cp=900, second_best=900), "brilliant")
 
+    def test_long_mate_that_was_already_there_is_not_brilliant(self):
+        # 43...fxg6 lets a bishop go with mate in 9 on the board; mate in 5 is the limit.
+        kw = dict(is_top_move=True, sacrifice_cp=300, second_best=900)
+        self.assertEqual(classify(10009, 10008, **kw), "best")
+        self.assertEqual(classify(10007, 10006, **kw), "best")
+        self.assertEqual(classify(10006, 10005, **kw), "brilliant")
+        # Finding a long mate that wasn't there before still counts.
+        self.assertEqual(classify(700, 10008, **kw), "brilliant")
+
     def test_non_mating_sacrifice_in_won_position_is_not_brilliant(self):
         self.assertNotEqual(classify(900, 880, is_top_move=True, sacrifice_cp=300, second_best=850), "brilliant")
 

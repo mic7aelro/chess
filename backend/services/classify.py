@@ -30,6 +30,8 @@ SACRIFICE_MIN_CP = 200
 # A sacrifice in a position that is already decided is not brilliant (≈ +5 pawns),
 # unless it forces mate.
 DECIDED_CP = 500
+# With a forced mate already on the board, only a sacrifice that mates this soon is brilliant.
+MATE_SAC_MAX_MOVES = 5
 # A sacrifice that threatens mate in one gets more room, as on chess.com: it needn't be the engine's
 # move and the mover may already be winning, as long as it keeps a clear win.
 MATE_THREAT_MAX_LOSS = 0.10
@@ -308,8 +310,10 @@ def classify(
     # position that was not already decided, and that doesn't leave the mover worse off.
     if sacrifice_cp >= SACRIFICE_MIN_CP and near_top and sac_loss < 0.02 and wp_played >= 0.45:
         # A sacrifice that forces mate is brilliant even when the game was already won
-        # (Morphy's 16.Qb8+!! in the Opera Game); other sacs in won positions are not.
-        forced_mate = is_mate(score_after) and score_after > 0
+        # (Morphy's 16.Qb8+!! in the Opera Game); other sacs in won positions are not, nor is
+        # letting a piece go on the way to a long mate that was there anyway.
+        forced_mate = is_mate(score_after) and score_after > 0 and (
+            not is_mate(score_before) or score_after - MATE_BASE <= MATE_SAC_MAX_MOVES)
         if score_before < DECIDED_CP or forced_mate:
             return "brilliant"
 

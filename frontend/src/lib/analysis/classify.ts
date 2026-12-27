@@ -22,6 +22,8 @@ export const SACRIFICE_MIN_CP = 200;
 // A sacrifice in a position that is already decided is not brilliant (≈ +5 pawns),
 // unless it forces mate.
 export const DECIDED_CP = 500;
+// With a forced mate already on the board, only a sacrifice that mates this soon is brilliant.
+export const MATE_SAC_MAX_MOVES = 5;
 // A sacrifice that threatens mate in one gets more room, as on chess.com: it needn't be the engine's
 // move and the mover may already be winning, as long as it keeps a clear win.
 export const MATE_THREAT_MAX_LOSS = 0.1;
@@ -264,8 +266,10 @@ export function classify(
   // that was not already decided, and that doesn't leave the mover worse off.
   if (sacrificeCp >= SACRIFICE_MIN_CP && nearTop && sacLoss < 0.02 && wpPlayed >= 0.45) {
     // A sacrifice that forces mate is brilliant even when the game was already won
-    // (Morphy's 16.Qb8+!! in the Opera Game); other sacs in won positions are not.
-    const forcedMate = isMate(scoreAfter) && scoreAfter > 0;
+    // (Morphy's 16.Qb8+!! in the Opera Game); other sacs in won positions are not, nor is
+    // letting a piece go on the way to a long mate that was there anyway.
+    const forcedMate = isMate(scoreAfter) && scoreAfter > 0
+      && (!isMate(scoreBefore) || scoreAfter - MATE_BASE <= MATE_SAC_MAX_MOVES);
     if (scoreBefore < DECIDED_CP || forcedMate) return 'brilliant';
   }
 

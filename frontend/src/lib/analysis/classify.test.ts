@@ -110,6 +110,12 @@ describe('classify', () => {
     expect(c(10002, 10001, true, 900, 900)).toBe('brilliant');
   });
   it('non-mating sacrifice in a won position is not brilliant', () => expect(c(900, 880, true, 300, 850)).not.toBe('brilliant'));
+  it('a long mate that was already there is not brilliant (43...fxg6)', () => {
+    expect(c(10009, 10008, true, 300, 900)).toBe('best');
+    expect(c(10007, 10006, true, 300, 900)).toBe('best');
+    expect(c(10006, 10005, true, 300, 900)).toBe('brilliant');
+    expect(c(700, 10008, true, 300, 900)).toBe('brilliant');
+  });
   it('sacrifice that is not the engine move is not brilliant', () => expect(c(100, 40, false, 300, 60)).not.toBe('brilliant'));
   it('a mate-threat sacrifice need not be the engine move (17.Qh6)', () => {
     const o = { isTopMove: false, sacrificeCp: 300, secondBest: 499 };
