@@ -37,6 +37,7 @@ Two steps, both in `classify.py` / `classify.ts` (kept in step, with mirrored te
    - still down ≥ 200 cp → that's the sacrifice (WC 2026 game 6, 13...Rxf3: an exchange sac);
    - the opponent took material and the mover is level again by the end → a tactic, not a sacrifice (game 1, 27.Nxf5+);
    - the offer was declined → still a sacrifice, unless the move simply threatens equal material back (game 6, 18.Nc5 uncovered an attack on White's queen but hit Black's queen, so it's an exchange offer). A checking offer stands, since the check forces the reply.
+   - the move threatens mate in one (`mate_threat`) and the offered piece is never taken in the line → a sacrifice, even if other pieces are traded on the way (17.Qh6 with the bishop on e2 left hanging to a check, because of Qg7#).
 
 ## Cascade (first match wins)
 
@@ -44,7 +45,7 @@ Two steps, both in `classify.py` / `classify.ts` (kept in step, with mirrored te
 |---|---|---|
 | — | **Book** | Position is in the Lichess explorer (Masters, then rated Lichess DB), first 20 plies, until the game leaves theory. Theory also ends at the first move that loses `BOOK_MAX_LOSS` (6%) win probability or more, as much as an inaccuracy, even if masters have played it (`book_length` / `bookLength`); that move and the rest are classified normally. Excluded from accuracy. |
 | 1 | **Miss** | `expected_loss ≥ 0.20`, `win_prob(before) ≥ 0.85`, `win_prob(after) < 0.75` — had it, let it go. |
-| 2 | **Brilliant** | `sacrifice_cp ≥ 200` **and** the move is the engine's top move or within 30 cp of it **and** `expected_loss < 0.02` (0 for the engine's own top move: the before/after searches are separate, so the top move can look a few cp worse than itself) **and** `win_prob(after) ≥ 0.45` **and** the position was not already decided (`score_before < +500`) unless the sacrifice starts a forced mate. |
+| 2 | **Brilliant** | `sacrifice_cp ≥ 200` **and** the move is the engine's top move or within 30 cp of it **and** `expected_loss < 0.02` (0 for the engine's own top move: the before/after searches are separate, so the top move can look a few cp worse than itself) **and** `win_prob(after) ≥ 0.45` **and** the position was not already decided (`score_before < +500`) unless the sacrifice forces mate, which counts even when the game was already won (Morphy's 16.Qb8+ in the Opera Game). If a forced mate was already on the board, the sacrifice must mate within 5 more moves (`MATE_SAC_MAX_MOVES`). **Or** a sacrifice that threatens mate in one, keeps a clear win (`win_prob(after) ≥ 0.85`, `expected_loss < 0.10`) and starts below +1000: chess.com doesn't require those to be the engine's first choice. |
 | 3 | **Great** | Top move (or within 15 cp), the gap to the second-best line is > 25% win probability, and the position is contested (`0.12 < win_prob(before) < 0.88`). |
 | 4 | **Best** | Top move, or `expected_loss < 0.008`. |
 | 5 | **Excellent** | `< 0.025` |

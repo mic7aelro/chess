@@ -51,6 +51,17 @@ describe('explainMove', () => {
     expect(text).toMatch(/gives up the exchange \(14\.gxf3 Bf5/);
   });
 
+  it('explains a piece left hanging behind a mate threat (17.Qh6)', () => {
+    const text = explainMove({
+      fenBefore: 'r1b2rk1/pp3p1p/3q1Pp1/3Np3/3n4/8/PP1QBPPP/R4RK1 w - - 1 17', san: 'Qh6', classification: 'brilliant',
+      evalBefore: 778, evalAfter: 499,
+      topLines: [{ moves: ['Ne7+', 'Qxe7', 'fxe7', 'Re8'], eval: 778 }],
+      playedLine: { moves: ['Qh6', 'Nf5', 'Ne7+', 'Qxe7', 'fxe7', 'Nxh6'], eval: 499 },
+    })!;
+    expect(text).toContain('leaves a piece to be taken because Qg7# is threatened');
+    expect(text).toContain('Ne7+ was a little more precise');
+  });
+
   it('does not credit a recapture as winning material (WC6 14.Qxf3 vs gxf3)', () => {
     const fen = 'r1bq2k1/pp2p1bp/1nn3p1/3p4/8/2N1BrQ1/PPP2PPP/2KR1B1R w - - 0 14';
     const text = explainMove({

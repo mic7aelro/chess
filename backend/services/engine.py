@@ -440,6 +440,7 @@ async def analyse_game(pgn_text: str, on_progress: ProgressFn | None = None) -> 
                 is_top_move=best_move == move,
                 sacrifice_cp=cls.sacrifice_value(before, move, reply),
                 second_best=second,
+                threatens_mate=cls.mate_threat(before, move) is not None,
             )
         book_info = opening_by_ply.get(after.ply(), {})
         out_moves.append({

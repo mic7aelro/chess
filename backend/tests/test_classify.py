@@ -13,6 +13,7 @@ from services.classify import (  # noqa: E402
     cp_loss,
     elo_from_acpl,
     game_accuracy,
+    mate_threat,
     move_accuracy,
     sacrifice_value,
     sacrificed_material,
@@ -68,6 +69,9 @@ class SacrificeTests(unittest.TestCase):
         self.assertEqual(sac(fen, "Rd8#"), 0)
 
 
+QH6 = "r1b2rk1/pp3p1p/3q1Pp1/3Np3/3n4/8/PP1QBPPP/R4RK1 w - - 1 17"
+
+
 class ConfirmedSacrificeTests(unittest.TestCase):
     def test_counter_attack_that_uncovers_own_queen_is_not_a_sacrifice(self):
         # 18.Nc5 lets ...Bxf3 but hits the queen on d7: an exchange offer, not a sacrifice.
@@ -91,6 +95,14 @@ class ConfirmedSacrificeTests(unittest.TestCase):
     def test_piece_already_hanging_is_not_offered(self):
         # WC 2026 game 3, 48...Kxf5: the rook on e1 was lost before the move.
         self.assertEqual(sac("8/8/2b1kP2/2p2P1p/8/P1Bp2KP/8/4r3 b - - 0 48", "Kxf5"), 0)
+
+    def test_piece_left_hanging_behind_a_mate_threat_is_a_sacrifice(self):
+        # 17.Qh6 threatens Qg7# and lets ...Nxe2+; Black can't afford it, and other pieces come off.
+        line = ["Nf5", "Ne7+", "Qxe7", "fxe7", "Nxh6", "exf8=B", "Kxf8", "Rfe1"]
+        self.assertEqual(sac_line(QH6, "Qh6", line), 300)
+        board = chess.Board(QH6)
+        self.assertEqual(mate_threat(board, board.parse_san("Qh6")), "Qg7#")
+        self.assertIsNone(mate_threat(board, board.parse_san("Ne7+")))
 
     def test_no_reply_line_falls_back_to_see(self):
         self.assertEqual(sac_line(WC6_RXF3, "Rxf3", []), sac(WC6_RXF3, "Rxf3"))
@@ -139,9 +151,36 @@ class ClassifyTests(unittest.TestCase):
         self.assertEqual(
             classify(700, 10003, is_top_move=True, sacrifice_cp=500, second_best=650), "brilliant")
 
+    def test_mating_sacrifice_in_won_position_is_brilliant(self):
+        # Morphy, Opera Game, 16.Qb8+!! Nxb8 17.Rd8# — already mate in 2 before the move.
+        fen = "4kb1r/p2n1ppp/4q3/4p1B1/4P3/1Q6/PPP2PPP/2KR4 w k - 0 16"
+        self.assertEqual(sac_line(fen, "Qb8+", ["Nxb8", "Rd8#"]), 900)
+        self.assertEqual(classify(10002, 10001, is_top_move=True, sacrifice_cp=900, second_best=900), "brilliant")
+
+    def test_long_mate_that_was_already_there_is_not_brilliant(self):
+        # 43...fxg6 lets a bishop go with mate in 9 on the board; mate in 5 is the limit.
+        kw = dict(is_top_move=True, sacrifice_cp=300, second_best=900)
+        self.assertEqual(classify(10009, 10008, **kw), "best")
+        self.assertEqual(classify(10007, 10006, **kw), "best")
+        self.assertEqual(classify(10006, 10005, **kw), "brilliant")
+        # Finding a long mate that wasn't there before still counts.
+        self.assertEqual(classify(700, 10008, **kw), "brilliant")
+
+    def test_non_mating_sacrifice_in_won_position_is_not_brilliant(self):
+        self.assertNotEqual(classify(900, 880, is_top_move=True, sacrifice_cp=300, second_best=850), "brilliant")
+
     def test_sacrifice_that_is_not_the_engine_move_is_not_brilliant(self):
         self.assertNotEqual(
             classify(100, 40, is_top_move=False, sacrifice_cp=300, second_best=60), "brilliant")
+
+    def test_mate_threat_sacrifice_need_not_be_the_engine_move(self):
+        # 17.Qh6 (chess.com: brilliant): +7.8 -> +5.0, the engine preferred Ne7+.
+        kw = dict(is_top_move=False, sacrifice_cp=300, second_best=499)
+        self.assertEqual(classify(778, 499, **kw, threatens_mate=True), "brilliant")
+        self.assertEqual(classify(778, 499, **kw), "good")
+        # It has to keep a clear win, in a game that wasn't completely won.
+        self.assertNotEqual(classify(300, 100, **kw, threatens_mate=True), "brilliant")
+        self.assertNotEqual(classify(1200, 900, **kw, threatens_mate=True), "brilliant")
 
     def test_only_move_in_contested_position_is_great(self):
         self.assertEqual(

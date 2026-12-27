@@ -28,8 +28,15 @@ GREAT_MAX_CP_LOSS = 15
 # Net material the mover must give up (after any exchange on the square) for a sacrifice.
 SACRIFICE_MIN_CP = 200
 # A sacrifice in a position that is already decided is not brilliant (≈ +5 pawns),
-# unless it is the start of a forced mate.
+# unless it forces mate.
 DECIDED_CP = 500
+# With a forced mate already on the board, only a sacrifice that mates this soon is brilliant.
+MATE_SAC_MAX_MOVES = 5
+# A sacrifice that threatens mate in one gets more room, as on chess.com: it needn't be the engine's
+# move and the mover may already be winning, as long as it keeps a clear win.
+MATE_THREAT_MAX_LOSS = 0.10
+MATE_THREAT_MIN_WP = 0.85
+MATE_THREAT_DECIDED_CP = 1000
 # A move in the opening database still ends the book phase if it loses this much win probability
 # (as much as an inaccuracy): being played by masters doesn't make 7...Qb6 at +3 a book move.
 BOOK_MAX_LOSS = 0.06
@@ -118,8 +125,9 @@ def see(board: chess.Board, square: chess.Square) -> int:
     return max(0, gained - reply)
 
 
-def sacrificed_material(board: chess.Board, move: chess.Move) -> int:
-    """Net material the mover offers with `move` (0 if nothing is really given up).
+def _offer(board: chess.Board, move: chess.Move) -> tuple[int, set[chess.Square]]:
+    """What the mover offers with `move`: the net material (0 if nothing is really given up)
+    and the squares of the pieces on offer.
 
     After the move, find the mover's piece the opponent can win the most from by SEE,
     then subtract whatever the move itself captured. Pawns and kings don't count as
@@ -136,8 +144,9 @@ def sacrificed_material(board: chess.Board, move: chess.Move) -> int:
 
     after = board.copy(stack=False)
     after.push(move)
+    offered_squares: set[chess.Square] = set()
     if after.is_checkmate():
-        return 0
+        return 0, offered_squares
 
     before_probe = board.copy(stack=False)
     before_probe.turn = not mover
@@ -151,8 +160,32 @@ def sacrificed_material(board: chess.Board, move: chess.Move) -> int:
         hanging = see(after, sq)
         if hanging and sq != move.to_square and see(before_probe, sq) >= hanging:
             continue
+        if hanging - captured_value >= SACRIFICE_MIN_CP:
+            offered_squares.add(sq)
         worst = max(worst, hanging)
-    return max(0, worst - captured_value)
+    return max(0, worst - captured_value), offered_squares
+
+
+def sacrificed_material(board: chess.Board, move: chess.Move) -> int:
+    """Net material the mover offers with `move`, by SEE alone (see `_offer`)."""
+    return _offer(board, move)[0]
+
+
+def mate_threat(board: chess.Board, move: chess.Move) -> str | None:
+    """The mate in one (SAN) that a quiet, non-checking `move` threatens, or None."""
+    probe = board.copy(stack=False)
+    probe.push(move)
+    if probe.is_check() or probe.is_game_over():
+        return None
+    probe.turn = board.turn
+    probe.ep_square = None
+    for m in list(probe.legal_moves):
+        probe.push(m)
+        mate = probe.is_checkmate()
+        probe.pop()
+        if mate:
+            return probe.san(m)
+    return None
 
 
 def material_balance(board: chess.Board, color: chess.Color) -> int:
@@ -190,9 +223,11 @@ def sacrifice_value(board: chess.Board, move: chess.Move, reply_pv: list[chess.M
       - still down ≥ SACRIFICE_MIN_CP → that's the sacrifice;
       - the opponent took material but the mover is (nearly) level again → a tactic, not a sac;
       - the offer was declined → still a sacrifice when the move doesn't simply threaten
-        equal material back (a check forces the reply, so a checking offer stands).
+        equal material back (a check forces the reply, so a checking offer stands);
+      - the move threatens mate in one and the opponent never gets to take the offered piece → a
+        sacrifice, even if other pieces are traded on the way (17.Qh6 with Be2 hanging to a check).
     """
-    offered = sacrificed_material(board, move)
+    offered, offered_squares = _offer(board, move)
     if offered < SACRIFICE_MIN_CP:
         return 0
     if not reply_pv:
@@ -204,6 +239,7 @@ def sacrifice_value(board: chess.Board, move: chess.Move, reply_pv: list[chess.M
     after.push(move)
     line = after.copy(stack=False)
     accepted = False
+    offered_taken = False
     quiet_deficit = None
     for k, reply in enumerate(reply_pv[:SACRIFICE_PV_PLIES]):
         if reply not in line.legal_moves:
@@ -211,6 +247,10 @@ def sacrifice_value(board: chess.Board, move: chess.Move, reply_pv: list[chess.M
         taken = line.piece_at(reply.to_square)
         if line.turn != mover and taken is not None and taken.piece_type not in (chess.PAWN, chess.KING):
             accepted = True
+        if line.turn != mover and reply.to_square in offered_squares:
+            offered_taken = True
+        if line.turn == mover:
+            offered_squares.discard(reply.from_square)
         capture = line.is_capture(reply)
         line.push(reply)
         if k >= 1 and not capture and not line.is_check():
@@ -219,6 +259,8 @@ def sacrifice_value(board: chess.Board, move: chess.Move, reply_pv: list[chess.M
 
     if deficit >= SACRIFICE_MIN_CP:
         return deficit
+    if accepted and not offered_taken and mate_threat(board, move):
+        return offered
     if accepted:
         # Taken, and the mover is no more than a pawn down by the end of the line.
         return offered if deficit >= PIECE_VALUES[chess.PAWN] else 0
@@ -248,6 +290,7 @@ def classify(
     is_top_move: bool,      # played move == engine's first choice
     sacrifice_cp: int,      # from sacrificed_material()
     second_best: int | None,  # engine's second-best eval for the mover (None = only one legal move)
+    threatens_mate: bool = False,  # mate_threat() found a mate in one
 ) -> str:
     wp_best = win_prob(score_before)
     wp_played = win_prob(score_after)
@@ -266,9 +309,18 @@ def classify(
     # Brilliant: a real piece sacrifice that is (practically) the engine's move, in a
     # position that was not already decided, and that doesn't leave the mover worse off.
     if sacrifice_cp >= SACRIFICE_MIN_CP and near_top and sac_loss < 0.02 and wp_played >= 0.45:
-        forced_mate = is_mate(score_after) and score_after > 0 and not is_mate(score_before)
+        # A sacrifice that forces mate is brilliant even when the game was already won
+        # (Morphy's 16.Qb8+!! in the Opera Game); other sacs in won positions are not, nor is
+        # letting a piece go on the way to a long mate that was there anyway.
+        forced_mate = is_mate(score_after) and score_after > 0 and (
+            not is_mate(score_before) or score_after - MATE_BASE <= MATE_SAC_MAX_MOVES)
         if score_before < DECIDED_CP or forced_mate:
             return "brilliant"
+
+    # Also brilliant: leaving a piece to be taken because of a mate threat, when that keeps a clear win.
+    if (threatens_mate and sacrifice_cp >= SACRIFICE_MIN_CP and expected_loss < MATE_THREAT_MAX_LOSS
+            and wp_played >= MATE_THREAT_MIN_WP and score_before < MATE_THREAT_DECIDED_CP):
+        return "brilliant"
 
     # Great: the only move that holds, in a position that is genuinely contested
     if (second_best is not None
