@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest';
 import { Chess } from 'chess.js';
 import {
-  bookLength, classify, cpLoss, eloFromAcpl, gameAccuracy, moveAccuracy, sacrificeValue, sacrificedMaterial, scoreRank,
+  bookLength, classify, cpLoss, eloFromAcpl, gameAccuracy, mateThreat, moveAccuracy, sacrificeValue, sacrificedMaterial, scoreRank,
 } from './classify';
 
 // World Championship 2026, game 6 (Gukesh–Sindarov, 0-1)
@@ -63,6 +63,12 @@ describe('confirmed sacrifice (reply line)', () => {
   it('piece already hanging is not offered (WC3 48...Kxf5)', () => {
     expect(sac('8/8/2b1kP2/2p2P1p/8/P1Bp2KP/8/4r3 b - - 0 48', 'Kxf5')).toBe(0);
   });
+  it('piece left hanging behind a mate threat is a sacrifice (17.Qh6)', () => {
+    const fen = 'r1b2rk1/pp3p1p/3q1Pp1/3Np3/3n4/8/PP1QBPPP/R4RK1 w - - 1 17';
+    expect(sacLine(fen, 'Qh6', ['Nf5', 'Ne7+', 'Qxe7', 'fxe7', 'Nxh6', 'exf8=B', 'Kxf8', 'Rfe1'])).toBe(300);
+    expect(mateThreat(fen, 'd2h6')).toBe('Qg7#');
+    expect(mateThreat(fen, 'd5e7')).toBeNull();
+  });
   it('no reply line falls back to SEE', () => {
     expect(sacLine(WC6_RXF3, 'Rxf3', [])).toBe(sac(WC6_RXF3, 'Rxf3'));
   });
@@ -99,6 +105,13 @@ describe('classify', () => {
   it('sound sacrifice in a balanced position is brilliant', () => expect(c(80, 75, true, 300, 20)).toBe('brilliant'));
   it('sacrifice leading to forced mate is brilliant', () => expect(c(700, 10003, true, 500, 650)).toBe('brilliant'));
   it('sacrifice that is not the engine move is not brilliant', () => expect(c(100, 40, false, 300, 60)).not.toBe('brilliant'));
+  it('a mate-threat sacrifice need not be the engine move (17.Qh6)', () => {
+    const o = { isTopMove: false, sacrificeCp: 300, secondBest: 499 };
+    expect(classify(778, 499, { ...o, threatensMate: true })).toBe('brilliant');
+    expect(classify(778, 499, o)).toBe('good');
+    expect(classify(300, 100, { ...o, threatensMate: true })).not.toBe('brilliant');
+    expect(classify(1200, 900, { ...o, threatensMate: true })).not.toBe('brilliant');
+  });
   it('only move in a contested position is great', () => expect(c(30, 28, true, 0, -400)).toBe('great'));
   it('only move in a won position is not great', () => expect(c(900, 890, true, 0, 200)).toBe('best'));
   it('top-move sacrifice survives search noise (WC6 Rxf3)', () => expect(c(26, 0, true, 200, -40)).toBe('brilliant'));

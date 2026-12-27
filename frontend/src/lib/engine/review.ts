@@ -5,7 +5,7 @@
  */
 import { Chess } from 'chess.js';
 import {
-  MATE_BASE, bookLength, classify, cpLoss, eloFromAcpl, gameAccuracy, sacrificeValue,
+  MATE_BASE, bookLength, classify, cpLoss, eloFromAcpl, gameAccuracy, mateThreat, sacrificeValue,
 } from '@/lib/analysis/classify';
 import type { AnalysisResult, MoveEval, TopLine } from '@/types';
 import { collectBook } from './book';
@@ -113,6 +113,7 @@ export async function reviewGame(
       isTopMove: bestUci === uci,
       sacrificeCp: sacrificeValue(m.before, uci, lines(i + 1)[0]?.pv ?? null),
       secondBest: second,
+      threatensMate: mateThreat(m.before, uci) != null,
     });
     let bestSan: string | null = null;
     if (bestUci) {

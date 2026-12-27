@@ -22,6 +22,11 @@ export const SACRIFICE_MIN_CP = 200;
 // A sacrifice in a position that is already decided is not brilliant (≈ +5 pawns),
 // unless it is the start of a forced mate.
 export const DECIDED_CP = 500;
+// A sacrifice that threatens mate in one gets more room, as on chess.com: it needn't be the engine's
+// move and the mover may already be winning, as long as it keeps a clear win.
+export const MATE_THREAT_MAX_LOSS = 0.1;
+export const MATE_THREAT_MIN_WP = 0.85;
+export const MATE_THREAT_DECIDED_CP = 1000;
 // A move in the opening database still ends the book phase if it loses this much win probability
 // (as much as an inaccuracy): being played by masters doesn't make 7...Qb6 at +3 a book move.
 export const BOOK_MAX_LOSS = 0.06;
@@ -118,27 +123,43 @@ function withTurn(board: Chess, color: Color) {
 }
 
 /**
- * Net material the mover offers with `move` (0 if nothing is really given up): after the move,
- * the most the opponent can win from one of the mover's pieces by SEE, minus whatever the move
- * captured. Pawns and kings don't count as sacrificed pieces. A piece that was already hanging
+ * What the mover offers with `move`: `value` is the net material (0 if nothing is really given up):
+ * after the move, the most the opponent can win from one of the mover's pieces by SEE, minus whatever
+ * the move captured. `squares` are the pieces on offer. Pawns and kings don't count as sacrificed pieces. A piece that was already hanging
  * just as badly before the move isn't offered by it (ignoring a threat, not a sacrifice).
  */
-export function sacrificedMaterial(fen: string, uci: string): number {
+function offer(fen: string, uci: string): { value: number; squares: Set<string> } {
   const before = new Chess(fen);
   const mover = before.turn();
   const beforeProbe = withTurn(before, other(mover));
   const board = new Chess(fen);
   const m = board.move(parseUci(uci));
   const capturedValue = m.captured ? PIECE_VALUES[m.captured] : 0;
-  if (board.isCheckmate()) return 0;
+  const squares = new Set<string>();
+  if (board.isCheckmate()) return { value: 0, squares };
   let worst = 0;
   for (const { square, type } of squaresOf(board, mover)) {
     if (type === 'p' || type === 'k') continue;
     const hanging = see(board, square);
     if (hanging && square !== m.to && see(beforeProbe, square) >= hanging) continue;
+    if (hanging - capturedValue >= SACRIFICE_MIN_CP) squares.add(square);
     worst = Math.max(worst, hanging);
   }
-  return Math.max(0, worst - capturedValue);
+  return { value: Math.max(0, worst - capturedValue), squares };
+}
+
+/** Net material the mover offers with `move`, by SEE alone (see `offer`). */
+export function sacrificedMaterial(fen: string, uci: string): number {
+  return offer(fen, uci).value;
+}
+
+/** The mate in one (SAN) that a quiet, non-checking `move` threatens, or null. */
+export function mateThreat(fen: string, uci: string): string | null {
+  const board = new Chess(fen);
+  const mover = board.turn();
+  board.move(parseUci(uci));
+  if (board.inCheck() || board.isGameOver()) return null;
+  return withTurn(board, mover).moves().find((san) => san.endsWith('#')) ?? null;
 }
 
 /** `color`'s material minus the opponent's, in centipawns (kings excluded). */
@@ -167,10 +188,12 @@ function threat(board: Chess, color: Color) {
  *  - still down ≥ SACRIFICE_MIN_CP → that's the sacrifice;
  *  - the opponent took material but the mover is (nearly) level again → a tactic, not a sac;
  *  - the offer was declined → still a sacrifice when the move doesn't simply threaten equal
- *    material back (a check forces the reply, so a checking offer stands).
+ *    material back (a check forces the reply, so a checking offer stands);
+ *  - the move threatens mate in one and the opponent never gets to take the offered piece → a
+ *    sacrifice, even if other pieces are traded on the way (17.Qh6 with Be2 hanging to a check).
  */
 export function sacrificeValue(fen: string, uci: string, replyPv: string[] | null | undefined): number {
-  const offered = sacrificedMaterial(fen, uci);
+  const { value: offered, squares: offeredSquares } = offer(fen, uci);
   if (offered < SACRIFICE_MIN_CP) return 0;
   if (!replyPv?.length) return offered;
 
@@ -182,17 +205,21 @@ export function sacrificeValue(fen: string, uci: string, replyPv: string[] | nul
   const afterInCheck = board.inCheck();
 
   let accepted = false;
+  let offeredTaken = false;
   let quietDeficit: number | null = null;
   for (let k = 0; k < Math.min(replyPv.length, SACRIFICE_PV_PLIES); k++) {
     const opponentMoving = board.turn() !== mover;
     let played;
     try { played = board.move(parseUci(replyPv[k])); } catch { break; }
     if (opponentMoving && played.captured && played.captured !== 'p' && played.captured !== 'k') accepted = true;
+    if (opponentMoving && offeredSquares.has(played.to)) offeredTaken = true;
+    if (!opponentMoving) offeredSquares.delete(played.from);
     if (k >= 1 && !played.captured && !board.inCheck()) quietDeficit = start - materialBalance(board, mover);
   }
   const deficit = quietDeficit ?? start - materialBalance(board, mover);
 
   if (deficit >= SACRIFICE_MIN_CP) return deficit;
+  if (accepted && !offeredTaken && mateThreat(fen, uci)) return offered;
   // Taken, and the mover is no more than a pawn down by the end of the line.
   if (accepted) return deficit >= PIECE_VALUES.p ? offered : 0;
   if (!afterInCheck && threat(new Chess(afterFen), mover) >= offered) return 0;
@@ -217,9 +244,9 @@ export function bookLength(theoryPlies: number, scores: number[]): number {
 export function classify(
   scoreBefore: number, // engine's best eval for the mover, before the move
   scoreAfter: number, // eval for the mover after the played move
-  opts: { isTopMove: boolean; sacrificeCp: number; secondBest: number | null },
+  opts: { isTopMove: boolean; sacrificeCp: number; secondBest: number | null; threatensMate?: boolean },
 ): Classification {
-  const { isTopMove, sacrificeCp, secondBest } = opts;
+  const { isTopMove, sacrificeCp, secondBest, threatensMate = false } = opts;
   const wpBest = winProb(scoreBefore);
   const wpPlayed = winProb(scoreAfter);
   const expectedLoss = Math.max(0, wpBest - wpPlayed);
@@ -239,6 +266,10 @@ export function classify(
     const forcedMate = isMate(scoreAfter) && scoreAfter > 0 && !isMate(scoreBefore);
     if (scoreBefore < DECIDED_CP || forcedMate) return 'brilliant';
   }
+
+  // Also brilliant: leaving a piece to be taken because of a mate threat, when that keeps a clear win.
+  if (threatensMate && sacrificeCp >= SACRIFICE_MIN_CP && expectedLoss < MATE_THREAT_MAX_LOSS
+      && wpPlayed >= MATE_THREAT_MIN_WP && scoreBefore < MATE_THREAT_DECIDED_CP) return 'brilliant';
 
   // Great: the only move that holds, in a position that is genuinely contested
   if (secondBest != null && (isTopMove || lossCp <= GREAT_MAX_CP_LOSS)

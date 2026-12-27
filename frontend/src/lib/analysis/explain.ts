@@ -5,7 +5,7 @@
  * those lines out on a board. Only imports chess.js (tested with vitest, no aliases).
  */
 import { Chess, type Color, type PieceSymbol } from 'chess.js';
-import { MATE_BASE, isMate, see } from './classify';
+import { MATE_BASE, isMate, mateThreat, see } from './classify';
 
 export interface LineInput { moves: string[]; eval: number } // SAN moves, White-POV eval
 
@@ -153,6 +153,13 @@ export function explainMove(input: ExplainInput): string | null {
   if (afterBoard.isCheckmate()) return 'Checkmate.';
 
   if (cls === 'brilliant') {
+    const played = new Chess(fenBefore).move(san);
+    const mate = mateThreat(fenBefore, played.from + played.to + (played.promotion ?? ''));
+    if (mate) {
+      out.push(`A sacrifice: it leaves a piece to be taken because ${mate} is threatened, and the engine still rates the position ${evalText(after)}.`);
+      if (!playedIsBest && bestSan && bestCp - after >= 30) out.push(`${bestSan} was a little more precise (${evalText(bestCp)}).`);
+      return out.join(' ');
+    }
     const given = materialWords(playedSwing, false);
     out.push(given ? `A sacrifice: it gives up ${given}${replyText ? ` (${replyText})` : ''}, and the engine still rates the position ${evalText(after)}.` : `A sacrifice the engine rates as its top move (${evalText(after)}).`);
     if (isMate(after) && after > 0) out.push(`It leads to ${evalText(after)}.`);
